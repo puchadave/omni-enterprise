@@ -5,7 +5,8 @@ namespace OmniCore\Connector\Service;
 use Doctrine\DBAL\Connection;
 use Shopware\Core\Defaults;
 use Shopware\Core\Framework\Uuid\Uuid;
-use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Transport\TransportInterface;
 use OmniCore\Connector\Message\ProcessAiImportJobMessage;
 
 class AiImportJobService
@@ -13,7 +14,7 @@ class AiImportJobService
     public function __construct(
         private readonly Connection $connection,
         private readonly MiddlewareApiClient $middleware,
-        private readonly MessageBusInterface $bus,
+        private readonly TransportInterface $asyncTransport,
     ) {
     }
 
@@ -59,7 +60,7 @@ class AiImportJobService
             $this->insertJobItem($jobId, $jobIdHex, $sku, $now);
         }
 
-        $this->bus->dispatch(new ProcessAiImportJobMessage($jobIdHex));
+        $this->asyncTransport->send(new Envelope(new ProcessAiImportJobMessage($jobIdHex)));
         return $this->getJob($jobIdHex);
     }
 

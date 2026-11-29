@@ -215,6 +215,11 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
             tax_id = os.getenv("SHOPWARE_DEFAULT_TAX_ID","") or getattr(cm, "default_tax_id", "") or "01994d23acaa735295fdd1be0ed54aff"
             currency_id = os.getenv("SHOPWARE_DEFAULT_CURRENCY_ID","") or getattr(cm, "default_currency_id", "") or "b7d2554b0ce847cd82f3ac9bd1c0dfca"
             language_id = await cm.resolve_language_id("de-DE") if hasattr(cm, "resolve_language_id") else None
+            manufacturer_name = str(p.get("manufacturer") or p.get("brand") or p.get("supplier") or "").strip()
+            if manufacturer_name and hasattr(cm, "resolve_manufacturer_id"):
+                manufacturer_id = await cm.resolve_manufacturer_id(manufacturer_name)
+                if manufacturer_id:
+                    p["manufacturerId"] = manufacturer_id
             media_files = []
             gallery_urls = []
             gallery = p.get("gallery_json") or p.get("images") or []
@@ -262,7 +267,11 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
                 try:
                     from .media_ingestion import MediaIngestionService
 
-                    image_dir = os.getenv("MEDIA_IMAGE_DIR") or os.getenv("MATTERHORN_IMAGE_DIR") or "media/products/original"
+                    shared_root = os.getenv("SHARED_MEDIA_ROOT") or ""
+                    image_dir = os.getenv("MEDIA_IMAGE_DIR") or os.getenv("MATTERHORN_IMAGE_DIR")
+                    if not image_dir and shared_root:
+                        image_dir = os.path.join(shared_root, "images", "products")
+                    image_dir = image_dir or "media/products/original"
                     ingestion = MediaIngestionService(download_dir=image_dir)
                     result = ingestion.ingest_urls(gallery_urls, sku=sku, job_id=f"sales-import-{sku}")
                     for asset in (result.get("assets") or []):
@@ -311,23 +320,89 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
                 except Exception:
                     pass
             await _set_state(sku,"IMPORTED",actor=actor,message="Imported to Shopware",shopware_product_id=sw_id, imported_at=now_iso())
-            readback=None
-            if sw_id and hasattr(cm, '_request'):
+            readback: dict[str, Any] = {}
+            if sw_id and hasattr(cm, "get_product_with_media"):
+                readback = await cm.get_product_with_media(sw_id) or {}
+            elif sw_id and hasattr(cm, "_request"):
                 try:
-                    rb = await cm._request('GET', f"/api/product/{sw_id}", use_admin_api=True)
-                    readback = rb.json() if hasattr(rb,'json') else {"raw": str(rb)}
-                    if isinstance(readback, dict) and isinstance(readback.get("data"), dict):
-                        readback = readback["data"]
+                    rb = await cm._request(
+                        "POST",
+                        "/api/search/product",
+                        json_body={"filter": [{"type": "equals", "field": "id", "value": sw_id}], "associations": {"media": {}}, "limit": 1},
+                        use_admin_api=True,
+                    )
+                    body = rb.json() if hasattr(rb, "json") else {}
+                    rows = body.get("data") or []
+                    readback = dict(rows[0]) if rows and isinstance(rows[0], dict) else {}
                 except Exception as e:
-                    readback={"error":str(e)}
-            ok_readback = bool(sw_id) and isinstance(readback, dict) and not readback.get("errors") and not readback.get("error") and bool(readback.get("coverId"))
-            if ok_readback:
+                    readback = {"error": str(e)}
+            readback_errors: list[str] = []
+            if not sw_id:
+                readback_errors.append("ERR_SHOPWARE_ID_MISSING")
+            if readback.get("error") or readback.get("errors"):
+                readback_errors.append("ERR_SHOPWARE_READBACK_FAILED")
+            media_rows = [m for m in (readback.get("media") or []) if isinstance(m, dict) and m.get("id")]
+            cover_id = str(readback.get("coverId") or "")
+            if not cover_id or not any(str(m.get("id")) == cover_id and m.get("mediaId") for m in media_rows):
+                readback_errors.append("ERR_INVALID_COVER_RELATION")
+            if not str(readback.get("manufacturerId") or ""):
+                readback_errors.append("ERR_MISSING_MANUFACTURER")
+            if not str(readback.get("taxId") or ""):
+                readback_errors.append("ERR_MISSING_TAX_CLASS")
+            price_rows = readback.get("price") or []
+            gross = net = ek = 0.0
+            if isinstance(price_rows, list) and price_rows and isinstance(price_rows[0], dict):
+                try:
+                    gross = float(price_rows[0].get("gross") or 0)
+                    net = float(price_rows[0].get("net") or 0)
+                except (TypeError, ValueError):
+                    gross = net = 0.0
+            purchase_rows = readback.get("purchasePrices") or []
+            if isinstance(purchase_rows, list) and purchase_rows and isinstance(purchase_rows[0], dict):
+                try:
+                    ek = float(purchase_rows[0].get("net") or 0)
+                except (TypeError, ValueError):
+                    ek = 0.0
+            if gross <= 0 or net <= 0:
+                readback_errors.append("ERR_INVALID_PRICE")
+            if ek > 0 and net - ek <= 0:
+                readback_errors.append("ERR_MARGIN_NOT_POSITIVE")
+            translated = readback.get("translated") or {}
+            de_translations = (readback.get("translations") or {}).get("de-DE") or {}
+            if not isinstance(translated, dict):
+                translated = {}
+            if not isinstance(de_translations, dict):
+                de_translations = {}
+            seo_values = {
+                "name": de_translations.get("name") or translated.get("name") or readback.get("name"),
+                "metaTitle": de_translations.get("metaTitle") or translated.get("metaTitle") or readback.get("metaTitle"),
+                "metaDescription": de_translations.get("metaDescription") or translated.get("metaDescription") or readback.get("metaDescription"),
+                "keywords": de_translations.get("keywords") or translated.get("keywords") or readback.get("keywords"),
+            }
+            for field, value in seo_values.items():
+                if not str(value or "").strip():
+                    readback_errors.append(f"ERR_MISSING_DE_SEO_{field.upper()}")
+            if sw_id and not readback_errors and hasattr(cm, "_request"):
+                try:
+                    await cm._request("PATCH", f"/api/product/{sw_id}", json_body={"active": True}, use_admin_api=True)
+                    readback["active"] = True
+                except Exception as e:
+                    readback_errors.append(f"ERR_ACTIVATION_FAILED:{str(e)[:120]}")
+            if readback_errors:
+                await _set_state(
+                    sku,
+                    "IMPORT_BLOCKED",
+                    actor=actor,
+                    message="Shopware readback validation failed",
+                    last_error=";".join(readback_errors),
+                    validation_errors_json=readback_errors,
+                    shopware_readback_json=readback or {"error": "missing_readback"},
+                )
+                errors.append({"sku": sku, "error": "shopware_readback_failed", "errors": readback_errors, "shopware_product_id": sw_id})
+            else:
                 await _set_state(sku,"SHOPWARE_SYNCED",actor=actor,message="Shopware readback verified",shopware_readback_json=readback, synced_at=now_iso())
                 await _set_state(sku,"READY_FOR_SALE",actor=actor,message="Ready for sale",ready_for_sale_at=now_iso())
                 results.append({"sku":sku,"shopware_product_id":sw_id,"status":"READY_FOR_SALE"})
-            else:
-                await _set_state(sku,"IMPORT_BLOCKED",actor=actor,message="Shopware readback failed",last_error="shopware_readback_failed",shopware_readback_json=readback or {"error":"missing_readback"})
-                errors.append({"sku":sku,"error":"shopware_readback_failed","shopware_product_id":sw_id})
         except Exception as e:
             await _set_state(sku,"IMPORT_BLOCKED",actor=actor,message="Shopware import failed",last_error=str(e)[:500])
             errors.append({"sku":sku,"error":str(e)[:300]})

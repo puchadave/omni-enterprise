@@ -32,6 +32,28 @@ services:
       - shopware-net
       - omni-enterprise
 
+  shopware-worker:
+    <<: *log
+    image: ${SHOPWARE_IMAGE:-dockware/dev}:${SHOPWARE_TAG:-latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-omni-shopware}-worker
+    restart: unless-stopped
+    depends_on:
+      shopware:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+      XDEBUG_ENABLED: "0"
+      DATABASE_URL: ${SHOPWARE_DATABASE_URL:-}
+      APP_URL: ${STOREFRONT_URL:-http://localhost:8088}
+      APP_SECRET: ${SHOPWARE_APP_SECRET:-}
+    volumes:
+      - ${PERSISTENT_ROOT:-/mnt/local-data}/docker-volumes/${COMPOSE_PROJECT_NAME:-omni-shopware}_data:/var/www/html
+      - ${PERSISTENT_ROOT:-/mnt/local-data}/docker-volumes/${COMPOSE_PROJECT_NAME:-omni-shopware}_db:/var/lib/mysql
+    command: ["php", "bin/console", "messenger:consume", "async", "--sleep=1", "--time-limit=3600", "--memory-limit=512M"]
+    networks:
+      - shopware-net
+      - omni-enterprise
+
   # Auto-bootstrap: erstellt Shopware-Integration (API-Keys) und registriert Connection in Middleware,
   # damit die Middleware immer eine Verbindung aufbauen kann (idempotent, best-effort).
   shopware-bootstrap:

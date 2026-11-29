@@ -505,8 +505,30 @@ def _clean_german_name(value: Any) -> str:
     return re.sub(r"\s+", " ", text.replace("\u00a0", " ")).strip()
 
 
+def _manufacturer_name(product: dict) -> str:
+    return str(product.get("manufacturer") or product.get("brand") or product.get("supplier") or "").strip()
+
+
+def _product_display_title(product: dict, value: Any) -> str:
+    text = _clean_german_name(value)
+    sku = str(product.get("sku") or product.get("productNumber") or "").strip()
+    brand = _manufacturer_name(product)
+    patterns: list[str] = []
+    if sku:
+        patterns.append(r"\bmodel(l)?\s+" + re.escape(sku) + r"\b")
+    patterns.append(r"\bmodel(l)?\s+\d{3,}\b")
+    if brand:
+        patterns.append(r"\b" + re.escape(brand) + r"\b")
+    for pattern in patterns:
+        text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" -|,;")
+    return text or sku or "Produkt"
+
+
 def _shopware_keywords(product: dict, fallback_name: str) -> str:
     raw = product.get("keywords") or product.get("ai_tags_json") or product.get("tags") or []
+    sku = str(product.get("sku") or product.get("productNumber") or "").strip().lower()
+    excluded = {"model", "modell", sku} if sku else {"model", "modell"}
     values: list[str] = []
     if isinstance(raw, str):
         values = [k.strip() for k in re.split(r"[,;|]", raw) if k.strip()]
@@ -519,16 +541,22 @@ def _shopware_keywords(product: dict, fallback_name: str) -> str:
             value = str(item or "").strip()
             if value:
                 values.append(value)
+    values = [v for v in values if v.lower() not in excluded and not (v.isdigit() and sku and v.lower() == sku)]
     if not values:
-        values = [w for w in re.split(r"\W+", fallback_name) if len(w) > 2]
+        values = [w for w in re.split(r"\W+", fallback_name) if len(w) > 2 and w.lower() not in excluded]
     return ", ".join([str(k) for k in values[:20]])
 
 
 def build_shopware_product_payload(product: dict, media_ids: list[str] | None = None, cover_id: str | None = None, language_id: str | None = None) -> dict:
-    title = _clean_german_name(product.get("title") or product.get("name") or product.get("sku") or "Produkt")[:255]
-    seo_title = _clean_german_name(product.get("seo_title") or title)[:META_TITLE_MAX] or title[:META_TITLE_MAX]
+    raw_title = product.get("title") or product.get("name") or product.get("sku") or "Produkt"
+    title = _product_display_title(product, raw_title)[:255]
+    brand = _manufacturer_name(product)
+    seo_base = _product_display_title(product, product.get("seo_title") or title)
+    if brand and brand.lower() not in seo_base.lower():
+        seo_base = f"{seo_base} | {brand}"
+    seo_title = seo_base[:META_TITLE_MAX] or title[:META_TITLE_MAX]
     meta_desc = _clean_german_name(product.get("meta_description") or product.get("short_description") or product.get("description") or title)[:META_DESCRIPTION_MAX]
-    keywords = _shopware_keywords(product, title)
+    keywords = _shopware_keywords(product, f"{title} {brand}".strip())
     german_translation = {"name": title, "metaTitle": seo_title, "metaDescription": meta_desc, "keywords": keywords}
     translations: dict[str, dict[str, str]] = {GERMAN_LOCALE: dict(german_translation)}
     resolved_language_id = str(language_id or product.get("language_id") or os.getenv("SHOPWARE_GERMAN_LANGUAGE_ID") or "").strip()
@@ -552,6 +580,9 @@ def build_shopware_product_payload(product: dict, media_ids: list[str] | None = 
         "ean": str(product.get("ean") or "") or None,
         "active": bool(product.get("active", True)),
     }
+    manufacturer_id = str(product.get("manufacturerId") or "").strip()
+    if manufacturer_id:
+        payload["manufacturerId"] = manufacturer_id
     if media_ids:
         payload["media"] = [{"mediaId": mid, "position": i} for i, mid in enumerate(media_ids)]
         payload["coverId"] = cover_id or media_ids[0]

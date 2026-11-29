@@ -3,6 +3,7 @@ import pytest
 from services import media_ingestion
 from services import sales_release_orchestrator as sro
 from services.export_gate import shopware_export_payload_errors
+from services.shopware_connection_manager import ShopwareConnectionManager
 from services.shopware_mapping_engine import build_shopware_product_payload
 
 LANGUAGE_ID = "01994d239970718a8f44e92089b804dd"
@@ -22,9 +23,29 @@ class FakeShopwareConnection:
         self.payload = None
         self.media_files = None
         self.upsert_calls = 0
+        self.active_patches = []
 
     async def resolve_language_id(self, locale):
         return LANGUAGE_ID
+
+    async def resolve_manufacturer_id(self, name):
+        return "manufacturer-1"
+
+    async def get_product_with_media(self, product_id):
+        return {
+            "id": product_id,
+            "name": "Clubwear Party Kleid",
+            "metaTitle": "Clubwear Party Kleid",
+            "metaDescription": "Clubwear Party Kleid",
+            "keywords": "party, mesh, bodycon",
+            "manufacturerId": "manufacturer-1",
+            "taxId": "tax-1",
+            "coverId": "pm-1",
+            "media": [{"id": "pm-1", "mediaId": "media-0", "position": 0}],
+            "price": [{"gross": 29.9, "net": 25.13}],
+            "purchasePrices": [{"net": 10.0}],
+            "translations": {LANGUAGE_ID: {"metaTitle": "SEO", "name": "Clubwear Party Kleid", "metaDescription": "Clubwear Party Kleid", "keywords": "party, mesh, bodycon"}},
+        }
 
     async def upsert_product_with_media(self, product_id, payload, media_files):
         self.upsert_calls += 1
@@ -40,6 +61,11 @@ class FakeShopwareConnection:
     async def _request(self, method, endpoint, **kwargs):
         if method == "POST" and endpoint == "/api/search/product":
             return _Response({"data": []})
+        if method in ("PATCH", "POST") and endpoint.startswith("/api/product/"):
+            body = kwargs.get("json_body") or {}
+            if "active" in body:
+                self.active_patches.append(body["active"])
+            return _Response({"data": {"id": endpoint.rsplit("/", 1)[-1], "coverId": self.cover_id, "translations": {LANGUAGE_ID: {"metaTitle": "SEO"}}}})
         if method == "GET" and endpoint.startswith("/api/product/"):
             return _Response({"data": {"id": "sw-new", "coverId": self.cover_id, "translations": {LANGUAGE_ID: {"metaTitle": "SEO"}}}})
         return _Response({"status": "ok"})
@@ -58,6 +84,10 @@ def _product(tmp_path=None, *, with_media=True):
     return {
         "sku": "CW-IMPORT-TEST",
         "title": "<b>Clubwear</b>   Party  Kleid",
+        "brand": "Testbrand",
+        "manufacturer": "Testbrand",
+        "manufacturerId": "manufacturer-1",
+        "taxId": "tax-1",
         "seo_title": "X" * 80,
         "meta_description": "Y" * 200,
         "keywords": "party, mesh, bodycon",
@@ -77,10 +107,83 @@ def test_payload_contains_german_translation_and_length_limits():
     assert len(german["metaDescription"]) == 155
     assert german["keywords"] == "party, mesh, bodycon"
     assert payload["translations"][LANGUAGE_ID] == german
+    assert payload["manufacturerId"] == "manufacturer-1"
     ready = dict(payload)
     ready["coverId"] = "cover-1"
     ready["media"] = [{"mediaId": "cover-1", "position": 0}]
     assert shopware_export_payload_errors(ready) == []
+
+
+def test_payload_removes_model_number_and_brand_from_title_and_seo():
+    product = _product()
+    product.update({
+        "sku": "233186",
+        "title": "Sexy Set model 233186 Avanua",
+        "brand": "Avanua",
+        "manufacturer": "",
+        "manufacturerId": "",
+        "seo_title": "",
+        "meta_description": "",
+        "keywords": ["Sexy", "Set", "model", "233186", "Avanua"],
+    })
+    payload = build_shopware_product_payload(product, language_id=LANGUAGE_ID)
+    german = payload["translations"]["de-DE"]
+    assert german["name"] == "Sexy Set"
+    assert german["metaTitle"] == "Sexy Set | Avanua"
+    assert "233186" not in german["keywords"]
+    assert "model" not in german["keywords"].lower()
+
+
+def test_export_gate_requires_manufacturer_tax_and_positive_margin():
+    payload = build_shopware_product_payload(_product(), language_id=LANGUAGE_ID)
+    payload["coverId"] = "cover-1"
+    payload["media"] = [{"mediaId": "cover-1", "position": 0}]
+    payload.pop("manufacturerId")
+    payload["taxId"] = ""
+    payload["price"][0]["net"] = payload["purchasePrices"][0]["net"]
+    errors = shopware_export_payload_errors(payload)
+    assert "ERR_MISSING_MANUFACTURER" in errors
+    assert "ERR_MISSING_TAX_CLASS" in errors
+    assert "ERR_MARGIN_NOT_POSITIVE" in errors
+
+
+@pytest.mark.asyncio
+async def test_upsert_uses_product_media_id_as_cover(monkeypatch):
+    calls = []
+
+    async def fake_request(self, method, endpoint, **kwargs):
+        calls.append((method, endpoint, kwargs))
+        if method == "POST" and endpoint == "/api/search/product":
+            return _Response({"data": [{
+                "id": "p1",
+                "media": [
+                    {"id": "pm-1", "mediaId": "media-1", "position": 0},
+                    {"id": "pm-2", "mediaId": "media-2", "position": 1},
+                ],
+            }]})
+        return _Response({"data": {}})
+
+    async def fake_upload(self, **kwargs):
+        return "media-3"
+
+    monkeypatch.setattr(ShopwareConnectionManager, "_request", fake_request)
+    monkeypatch.setattr(ShopwareConnectionManager, "upload_product_media", fake_upload)
+    cm = object.__new__(ShopwareConnectionManager)
+    result = await cm.upsert_product_with_media("p1", {"name": "Produkt", "coverId": "media-2"}, [])
+    assert result["coverId"] == "pm-2"
+    cover_patches = [kwargs["json_body"] for method, endpoint, kwargs in calls if endpoint == "/api/product/p1" and kwargs.get("json_body", {}).get("coverId")]
+    assert cover_patches and cover_patches[-1] == {"coverId": "pm-2"}
+
+
+@pytest.mark.asyncio
+async def test_resolve_manufacturer_reuses_existing_id(monkeypatch):
+    async def fake_request(self, method, endpoint, **kwargs):
+        assert endpoint == "/api/search/product-manufacturer"
+        return _Response({"data": [{"id": "mfr-existing"}]})
+
+    monkeypatch.setattr(ShopwareConnectionManager, "_request", fake_request)
+    cm = object.__new__(ShopwareConnectionManager)
+    assert await cm.resolve_manufacturer_id("Avanua") == "mfr-existing"
 
 
 @pytest.mark.asyncio
@@ -109,11 +212,13 @@ async def test_import_to_shopware_sends_media_and_german_seo(tmp_path, monkeypat
     assert cm.media_files and len(cm.media_files) == 1
     assert cm.payload["coverId"]
     assert cm.payload["media"][0]["mediaId"]
+    assert cm.payload["manufacturerId"] == "manufacturer-1"
     german = cm.payload["translations"]["de-DE"]
     assert german["name"] == "Clubwear Party Kleid"
     assert len(german["metaTitle"]) <= 56
     assert len(german["metaDescription"]) <= 155
     assert german["keywords"] == "party, mesh, bodycon"
+    assert cm.active_patches == [True]
 
 
 @pytest.mark.asyncio

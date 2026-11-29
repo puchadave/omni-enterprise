@@ -38,8 +38,7 @@ final class IdempotencyService
         $id = random_bytes(16);
         $affected = $this->connection->executeStatement(
             sprintf('INSERT IGNORE INTO %s (id,idempotency_key,event_name,payload_hash,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?)', self::TABLE),
-            [$id, $idempotencyKey, $eventName, $payloadHash, 'pending', $now, $now],
-            [\PDO::PARAM_LOB]
+            [$id, $idempotencyKey, $eventName, $payloadHash, 'pending', $now, $now]
         );
 
         return $affected === 1;

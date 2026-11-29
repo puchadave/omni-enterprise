@@ -29,7 +29,7 @@
         <service id="OmniCore\Connector\Service\AiImportJobService">
             <argument type="service" id="Doctrine\DBAL\Connection"/>
             <argument type="service" id="OmniCore\Connector\Service\MiddlewareApiClient"/>
-            <argument type="service" id="messenger.default_bus"/>
+            <argument type="service" id="messenger.transport.async"/>
         </service>
 
         <service id="OmniCore\Connector\Service\ShopwareChatService">

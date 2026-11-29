@@ -528,53 +528,115 @@ class ShopwareConnectionManager:
         await self._request_binary("POST", f"/api/_action/media/{media_id}/upload", params={"extension": ext, "fileName": base}, content=data, content_type=mime_type)
         return media_id
 
+    async def resolve_manufacturer_id(self, name: str) -> str | None:
+        import uuid
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return None
+        try:
+            resp = await self._request(
+                "POST",
+                "/api/search/product-manufacturer",
+                json_body={"filter": [{"type": "equals", "field": "name", "value": clean_name}], "limit": 1},
+                use_admin_api=True,
+            )
+            body = resp.json() if hasattr(resp, "json") else {}
+            rows = body.get("data") or []
+            if rows and rows[0].get("id"):
+                return str(rows[0]["id"])
+        except Exception:
+            pass
+        manufacturer_id = str(uuid.uuid4()).replace("-", "")
+        try:
+            await self._request(
+                "POST",
+                "/api/product-manufacturer",
+                json_body={"id": manufacturer_id, "name": clean_name},
+                use_admin_api=True,
+            )
+            return manufacturer_id
+        except Exception:
+            resp = await self._request(
+                "POST",
+                "/api/search/product-manufacturer",
+                json_body={"filter": [{"type": "equals", "field": "name", "value": clean_name}], "limit": 1},
+                use_admin_api=True,
+            )
+            body = resp.json() if hasattr(resp, "json") else {}
+            rows = body.get("data") or []
+            return str(rows[0]["id"]) if rows and rows[0].get("id") else None
+
+    async def get_product_with_media(self, product_id: str) -> dict[str, Any]:
+        try:
+            resp = await self._request(
+                "POST",
+                "/api/search/product",
+                json_body={
+                    "filter": [{"type": "equals", "field": "id", "value": str(product_id)}],
+                    "associations": {"media": {}},
+                    "limit": 1,
+                },
+                use_admin_api=True,
+            )
+            body = resp.json() if hasattr(resp, "json") else {}
+            rows = body.get("data") or []
+            return dict(rows[0]) if rows and isinstance(rows[0], dict) else {}
+        except Exception:
+            return {}
+
     async def upsert_product_with_media(self, product_id: str | None, payload: dict[str, Any], media_files: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         import uuid
         pid = str(product_id or payload.get("id") or uuid.uuid4()).replace("-", "")
         payload = dict(payload)
         payload["id"] = pid
-        media_entries = []
-        cover_id = None
-        existing_media_ids: list[str] = []
-        if product_id:
-            try:
-                resp = await self._request(
-                    "POST",
-                    "/api/search/product",
-                    json_body={"filter": [{"type": "equals", "field": "id", "value": pid}], "associations": {"media": {}}, "limit": 1},
-                    use_admin_api=True,
-                )
-                body = resp.json() if hasattr(resp, "json") else {}
-                rows = body.get("data") or []
-                if rows:
-                    existing_media_ids = [str(m.get("id")) for m in (rows[0].get("media") or []) if isinstance(m, dict) and m.get("id")]
-                    payload_cover = str(payload.get("coverId") or "")
-                    cover_id = payload_cover if payload_cover in existing_media_ids else (existing_media_ids[0] if existing_media_ids else None)
-            except Exception:
-                pass
-        if existing_media_ids:
-            media_entries = [{"mediaId": media_id, "position": i} for i, media_id in enumerate(existing_media_ids)]
+        product_row = await self.get_product_with_media(pid) if product_id else {}
+        existing_rows = [m for m in (product_row.get("media") or []) if isinstance(m, dict) and m.get("mediaId")]
+        existing_by_media: dict[str, dict[str, Any]] = {str(m["mediaId"]): m for m in existing_rows}
+        desired: list[tuple[str, str | None]] = [(str(m["mediaId"]), str(m.get("id")) if m.get("id") else None) for m in existing_rows]
+        seen_media_ids = {mid for mid, _ in desired}
+        for item in media_files or []:
+            path = str(item.get("local_path") or item.get("path") or "")
+            if not path or not os.path.exists(path):
+                continue
+            media_id = await self.upload_product_media(
+                file_path=path,
+                file_name=os.path.basename(path),
+                mime_type=str(item.get("mime_type") or "image/jpeg"),
+                alt=item.get("alt"),
+            )
+            if media_id not in seen_media_ids:
+                desired.append((media_id, None))
+                seen_media_ids.add(media_id)
+        if desired:
+            payload["media"] = [
+                ({"id": pm_id, "mediaId": media_id, "position": i} if pm_id else {"mediaId": media_id, "position": i})
+                for i, (media_id, pm_id) in enumerate(desired)
+            ]
+        requested_cover = str(payload.get("coverId") or "")
+        target_media_id = ""
+        if requested_cover in existing_by_media:
+            target_media_id = requested_cover
         else:
-            for i, m in enumerate(media_files or []):
-                path = str(m.get("local_path") or m.get("path") or "")
-                if not path or not os.path.exists(path):
-                    continue
-                media_id = await self.upload_product_media(file_path=path, file_name=os.path.basename(path), mime_type=str(m.get("mime_type") or "image/jpeg"), alt=m.get("alt"))
-                if i == 0:
-                    cover_id = media_id
-                media_entries.append({"mediaId": media_id, "position": i})
-        if media_entries:
-            payload["media"] = media_entries
-            payload["coverId"] = cover_id
-        # create or update
+            target_media_id = next((mid for mid, pm_id in desired if pm_id == requested_cover), "")
+        if not target_media_id and desired:
+            target_media_id = desired[0][0]
+        payload.pop("coverId", None)
         try:
             if product_id:
-                await self._request("PATCH", f"/api/product/{pid}", json_body=payload)
+                await self._request("PATCH", f"/api/product/{pid}", json_body=payload, use_admin_api=True)
             else:
-                await self._request("POST", "/api/product", json_body=payload)
+                await self._request("POST", "/api/product", json_body=payload, use_admin_api=True)
         except ShopwareNotFoundError:
-            await self._request("POST", "/api/product", json_body=payload)
-        return {"id": pid, "coverId": cover_id, "media_count": len(media_entries)}
+            await self._request("POST", "/api/product", json_body=payload, use_admin_api=True)
+        refreshed = await self.get_product_with_media(pid)
+        refreshed_rows = [m for m in (refreshed.get("media") or []) if isinstance(m, dict) and m.get("id")]
+        cover_pm_id = next((str(m["id"]) for m in refreshed_rows if str(m.get("mediaId")) == target_media_id), "")
+        if not cover_pm_id and refreshed_rows:
+            cover_pm_id = str(refreshed_rows[0]["id"])
+        if cover_pm_id:
+            await self._request("PATCH", f"/api/product/{pid}", json_body={"coverId": cover_pm_id}, use_admin_api=True)
+        payload["coverId"] = cover_pm_id or None
+        return {"id": pid, "coverId": cover_pm_id or None, "coverMediaId": target_media_id or None, "media_count": len(refreshed_rows)}
 
 
 # ── Module-level convenience ──────────────────────────────────────────────
