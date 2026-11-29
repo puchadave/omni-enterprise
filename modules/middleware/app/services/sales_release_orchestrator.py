@@ -214,6 +214,7 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
             currency_id = os.getenv("SHOPWARE_DEFAULT_CURRENCY_ID","") or getattr(cm, "default_currency_id", "") or "b7d2554b0ce847cd82f3ac9bd1c0dfca"
             language_id = await cm.resolve_language_id("de-DE") if hasattr(cm, "resolve_language_id") else None
             media_files = []
+            gallery_urls = []
             gallery = p.get("gallery_json") or p.get("images") or []
             if isinstance(gallery, str):
                 try:
@@ -223,29 +224,56 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
             if not isinstance(gallery, list):
                 gallery = []
             for item in gallery:
+                if isinstance(item, dict):
+                    local_path = str(item.get("local_path") or item.get("path") or "")
+                    if local_path and os.path.exists(local_path):
+                        media_files.append({
+                            "local_path": local_path,
+                            "path": local_path,
+                            "mime_type": str(item.get("mime_type") or "image/jpeg"),
+                            "alt": str(item.get("alt") or p.get("title") or sku),
+                        })
+                    image_url = str(item.get("url") or item.get("source_url") or "")
+                else:
+                    image_url = str(item or "")
+                if image_url:
+                    gallery_urls.append(image_url)
+            for item in (p.get("media") or []):
                 if not isinstance(item, dict):
                     continue
-                local_path = str(item.get("local_path") or item.get("path") or "")
+                meta = item.get("metadata_json") or {}
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except Exception:
+                        meta = {}
+                local_path = str(meta.get("local_path") or meta.get("path") or "")
                 if local_path and os.path.exists(local_path):
-                    media_files.append({
-                        "local_path": local_path,
-                        "path": local_path,
-                        "mime_type": str(item.get("mime_type") or "image/jpeg"),
-                        "alt": str(item.get("alt") or p.get("title") or sku),
-                    })
-            if not media_files:
-                for item in (p.get("media") or []):
-                    if not isinstance(item, dict):
-                        continue
-                    meta = item.get("metadata_json") or {}
-                    if isinstance(meta, str):
-                        try:
-                            meta = json.loads(meta)
-                        except Exception:
-                            meta = {}
-                    local_path = str(meta.get("local_path") or meta.get("path") or "")
-                    if local_path and os.path.exists(local_path):
-                        media_files.append({"local_path": local_path, "path": local_path, "mime_type": str(meta.get("mime_type") or "image/jpeg"), "alt": str(item.get("alt_text") or p.get("title") or sku)})
+                    media_files.append({"local_path": local_path, "path": local_path, "mime_type": str(meta.get("mime_type") or "image/jpeg"), "alt": str(item.get("alt_text") or p.get("title") or sku)})
+                image_url = str(item.get("url") or "")
+                if image_url:
+                    gallery_urls.append(image_url)
+            main_url = str(p.get("main_image_url") or "").strip()
+            if main_url and main_url not in gallery_urls:
+                gallery_urls.insert(0, main_url)
+            if not media_files and gallery_urls:
+                try:
+                    from .media_ingestion import MediaIngestionService
+
+                    image_dir = os.getenv("MEDIA_IMAGE_DIR") or os.getenv("MATTERHORN_IMAGE_DIR") or "media/products/original"
+                    ingestion = MediaIngestionService(download_dir=image_dir)
+                    result = ingestion.ingest_urls(gallery_urls, sku=sku, job_id=f"sales-import-{sku}")
+                    for asset in (result.get("assets") or []):
+                        local_path = str(asset.get("local_path") or "")
+                        if local_path and os.path.exists(local_path):
+                            media_files.append({
+                                "local_path": local_path,
+                                "path": local_path,
+                                "mime_type": str(asset.get("mime_type") or "image/jpeg"),
+                                "alt": str(asset.get("alt_text") or p.get("title") or sku),
+                            })
+                except Exception as exc:
+                    await write_log("WARN", "shopware_media_ingest_failed", f"Image ingestion failed for {sku}: {exc}", {"sku": sku})
             payload = build_shopware_product_payload(p, language_id=language_id)
             payload["productNumber"] = sku
             payload["taxId"] = tax_id

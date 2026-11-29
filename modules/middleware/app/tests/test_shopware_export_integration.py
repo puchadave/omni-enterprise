@@ -1,5 +1,6 @@
 import pytest
 
+from services import media_ingestion
 from services import sales_release_orchestrator as sro
 from services.export_gate import shopware_export_payload_errors
 from services.shopware_mapping_engine import build_shopware_product_payload
@@ -113,6 +114,46 @@ async def test_import_to_shopware_sends_media_and_german_seo(tmp_path, monkeypat
     assert len(german["metaTitle"]) <= 56
     assert len(german["metaDescription"]) <= 155
     assert german["keywords"] == "party, mesh, bodycon"
+
+
+@pytest.mark.asyncio
+async def test_import_to_shopware_downloads_remote_images(tmp_path, monkeypatch):
+    image = tmp_path / "downloaded.jpg"
+    image.write_bytes(b"\xff\xd8\xff\xd9")
+    product = _product(tmp_path, with_media=False)
+    product["gallery_json"] = ["https://srv0.matterhorn-moda.de/pics_source/1142282.jpg"]
+    product["main_image_url"] = product["gallery_json"][0]
+    cm = FakeShopwareConnection()
+    runtime = type("Runtime", (), {"shopware_connections": {"c": cm}})()
+
+    class FakeIngestion:
+        def __init__(self, download_dir):
+            self.download_dir = download_dir
+
+        def ingest_urls(self, urls, *, sku, job_id):
+            assert urls and urls[0].startswith("https://")
+            return {"cover_url": urls[0], "image_urls": urls, "errors": [], "assets": [{"local_path": str(image), "mime_type": "image/jpeg"}]}
+
+    async def fake_states(*args, **kwargs):
+        return [{"sku": product["sku"], "status": "IMPORT_APPROVED"}]
+
+    async def fake_fetch(sku):
+        return product
+
+    async def fake_set_state(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(media_ingestion, "MediaIngestionService", FakeIngestion)
+    monkeypatch.setattr(sro, "sales_state_list", fake_states)
+    monkeypatch.setattr(sro, "fetch_product", fake_fetch)
+    monkeypatch.setattr(sro, "_set_state", fake_set_state)
+
+    result = await sro.import_to_shopware(runtime, actor="test", skus=[product["sku"]])
+
+    assert result["counts"]["imported"] == 1
+    assert cm.upsert_calls == 1
+    assert cm.media_files[0]["local_path"] == str(image)
+    assert cm.payload["coverId"]
 
 
 @pytest.mark.asyncio
