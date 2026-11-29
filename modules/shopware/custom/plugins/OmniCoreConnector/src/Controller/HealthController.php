@@ -35,8 +35,8 @@ final class HealthController extends AbstractController
             'status' => $dbOk ? 'ok' : 'degraded',
             'plugin' => 'OmniCoreConnector',
             'enabled' => $this->config->isEnabled(),
-            'middleware_base_url_configured' => $this->config->getMiddlewareBaseUrl() !== '',
-            'secret_configured' => $this->config->getSharedSecret() !== '',
+            'middleware_base_url_configured' => $this->config->middlewareBaseUrl() !== '',
+            'secret_configured' => $this->config->sharedSecret() !== '',
             'db' => $dbOk ? 'ok' : 'error',
             'time' => (new \DateTimeImmutable())->format(DATE_ATOM),
         ]);

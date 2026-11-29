@@ -9,8 +9,10 @@ and translation. Mapping versioning is supported for auditability.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
+import os
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -493,13 +495,45 @@ def get_default_mappings(connection_id: str) -> list[FieldMapping]:
     ]
     return mappings
 
-def build_shopware_product_payload(product: dict, media_ids: list[str] | None = None, cover_id: str | None = None) -> dict:
-    title = str(product.get("title") or product.get("name") or product.get("sku") or "Produkt")[:255]
-    seo_title = str(product.get("seo_title") or title)[:70]
-    meta_desc = str(product.get("meta_description") or product.get("short_description") or product.get("description") or title)[:160]
-    keywords = product.get("keywords") or []
-    if isinstance(keywords, str):
-        keywords = [k.strip() for k in keywords.split(",") if k.strip()]
+META_TITLE_MAX = 56
+META_DESCRIPTION_MAX = 155
+GERMAN_LOCALE = "de-DE"
+
+
+def _clean_german_name(value: Any) -> str:
+    text = html.unescape(re.sub(r"<[^>]*>", " ", str(value or "")))
+    return re.sub(r"\s+", " ", text.replace("\u00a0", " ")).strip()
+
+
+def _shopware_keywords(product: dict, fallback_name: str) -> str:
+    raw = product.get("keywords") or product.get("ai_tags_json") or product.get("tags") or []
+    values: list[str] = []
+    if isinstance(raw, str):
+        values = [k.strip() for k in re.split(r"[,;|]", raw) if k.strip()]
+    elif isinstance(raw, dict):
+        values = [str(v).strip() for v in raw.values() if str(v).strip()]
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, dict):
+                item = item.get("tag") or item.get("value") or item.get("name") or ""
+            value = str(item or "").strip()
+            if value:
+                values.append(value)
+    if not values:
+        values = [w for w in re.split(r"\W+", fallback_name) if len(w) > 2]
+    return ", ".join([str(k) for k in values[:20]])
+
+
+def build_shopware_product_payload(product: dict, media_ids: list[str] | None = None, cover_id: str | None = None, language_id: str | None = None) -> dict:
+    title = _clean_german_name(product.get("title") or product.get("name") or product.get("sku") or "Produkt")[:255]
+    seo_title = _clean_german_name(product.get("seo_title") or title)[:META_TITLE_MAX] or title[:META_TITLE_MAX]
+    meta_desc = _clean_german_name(product.get("meta_description") or product.get("short_description") or product.get("description") or title)[:META_DESCRIPTION_MAX]
+    keywords = _shopware_keywords(product, title)
+    german_translation = {"name": title, "metaTitle": seo_title, "metaDescription": meta_desc, "keywords": keywords}
+    translations: dict[str, dict[str, str]] = {GERMAN_LOCALE: dict(german_translation)}
+    resolved_language_id = str(language_id or product.get("language_id") or os.getenv("SHOPWARE_GERMAN_LANGUAGE_ID") or "").strip()
+    if resolved_language_id:
+        translations[resolved_language_id] = dict(german_translation)
     tax_rate = float(product.get("tax_rate") or product.get("tax") or 19.0)
     ek = float(product.get("purchase_price") or product.get("ek_net") or product.get("supplier_price") or 0.0)
     vk = float(product.get("sale_price") or product.get("vk_brutto") or product.get("price") or 0.0)
@@ -509,7 +543,8 @@ def build_shopware_product_payload(product: dict, media_ids: list[str] | None = 
         "description": str(product.get("description") or product.get("raw_description") or ""),
         "metaTitle": seo_title,
         "metaDescription": meta_desc,
-        "keywords": ", ".join([str(k) for k in keywords[:20]]),
+        "keywords": keywords,
+        "translations": translations,
         "taxId": product.get("taxId"),
         "price": [{"currencyId": product.get("currencyId") or "b7d2554b0ce847cd82f3ac9bd1c0dfca", "gross": round(vk,2), "net": round(vk/(1+tax_rate/100.0),2), "linked": True}],
         "purchasePrices": [{"currencyId": product.get("currencyId") or "b7d2554b0ce847cd82f3ac9bd1c0dfca", "gross": round(ek*(1+tax_rate/100.0),2), "net": round(ek,2), "linked": True}] if ek>0 else [],

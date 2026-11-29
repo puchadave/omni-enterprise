@@ -55,10 +55,36 @@ async def get_latest_approval(sku: str, channel: str) -> Optional[dict[str, Any]
         return None
 
 
+def shopware_export_payload_errors(payload: dict[str, Any] | None) -> list[str]:
+    errors: list[str] = []
+    data = payload or {}
+    if not str(data.get("coverId") or "").strip():
+        errors.append("ERR_MISSING_COVER_IMAGE")
+    media = data.get("media") or []
+    if not any(str((m or {}).get("mediaId") or "").strip() for m in media if isinstance(m, dict)):
+        errors.append("ERR_MISSING_MEDIA_RELATION")
+    translations = data.get("translations") or {}
+    german = translations.get("de-DE") or {}
+    if not isinstance(german, dict):
+        german = {}
+    for field in ("name", "metaTitle", "metaDescription", "keywords"):
+        if not str(german.get(field) or "").strip():
+            errors.append(f"ERR_MISSING_DE_SEO_{field.upper()}")
+    if len(str(german.get("metaTitle") or "")) > 56:
+        errors.append("ERR_META_TITLE_TOO_LONG")
+    if len(str(german.get("metaDescription") or "")) > 155:
+        errors.append("ERR_META_DESCRIPTION_TOO_LONG")
+    return sorted(set(errors))
+
+
 async def is_export_approved(sku: str, channel: str, *, payload: dict[str, Any] | None = None) -> GateDecision:
     """Check whether a SKU may be exported to channel. Fail-closed to review_required."""
     if not sku:
         return GateDecision(False, REVIEW_REQUIRED, "missing_sku")
+    if payload is not None:
+        errors = shopware_export_payload_errors(payload)
+        if errors:
+            return GateDecision(False, REJECTED, "shopware_payload_invalid", details={"errors": errors})
     approval = await get_latest_approval(sku, channel)
     if not approval:
         # conservative default

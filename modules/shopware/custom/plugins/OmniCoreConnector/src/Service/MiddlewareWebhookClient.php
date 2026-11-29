@@ -18,12 +18,12 @@ final class MiddlewareWebhookClient
     /** @param array<string,mixed> $payload */
     public function send(string $eventName, array $payload, ?string $salesChannelId = null): array
     {
-        if (!$this->config->isEnabled($salesChannelId)) {
+        if (!$this->config->isEnabled()) {
             return ['status' => 'skipped', 'reason' => 'disabled'];
         }
 
-        $url = $this->config->getMiddlewareBaseUrl($salesChannelId);
-        $secret = $this->config->getSharedSecret($salesChannelId);
+        $url = $this->config->middlewareBaseUrl();
+        $secret = $this->config->sharedSecret();
         if ($url === '' || $secret === '') {
             return ['status' => 'skipped', 'reason' => 'missing_config'];
         }
@@ -32,7 +32,7 @@ final class MiddlewareWebhookClient
         $envelope = [
             'contract_version' => '1.0',
             'event' => $eventName,
-            'source' => $this->config->getSourceId($salesChannelId),
+            'source' => $this->config->sourceId(),
             'occurred_at' => (new \DateTimeImmutable())->format(DATE_ATOM),
             'delivery_id' => $deliveryId,
             'entity' => $payload['entity'] ?? null,
@@ -71,7 +71,7 @@ final class MiddlewareWebhookClient
                     'X-Correlation-Id' => $deliveryId,
                 ],
                 'body' => $body,
-                'timeout' => $this->config->getTimeoutSeconds($salesChannelId),
+                'timeout' => $this->config->timeoutSeconds(),
             ]);
             $code = $response->getStatusCode();
             $respBody = $response->getContent(false);

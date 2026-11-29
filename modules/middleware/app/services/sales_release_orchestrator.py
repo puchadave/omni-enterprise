@@ -207,21 +207,69 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
             await _set_state(sku,"IMPORT_BLOCKED",actor=actor,message="No Shopware connection configured",last_error="shopware_not_configured")
             errors.append({"sku":sku,"error":"shopware_not_configured"}); continue
         try:
+            from .export_gate import shopware_export_payload_errors
+            from .shopware_mapping_engine import build_shopware_product_payload
+
             tax_id = os.getenv("SHOPWARE_DEFAULT_TAX_ID","") or getattr(cm, "default_tax_id", "") or "01994d23acaa735295fdd1be0ed54aff"
             currency_id = os.getenv("SHOPWARE_DEFAULT_CURRENCY_ID","") or getattr(cm, "default_currency_id", "") or "b7d2554b0ce847cd82f3ac9bd1c0dfca"
-            gross = float(p.get("sale_price") or p.get("price") or 0)
-            net = round(gross / 1.19, 2) if gross else 0.0
-            sw_payload={
-                "name": p.get("title") or sku,
-                "productNumber": sku,
-                "stock": int(float(p.get("stock_quantity") or p.get("stock") or 0)),
-                "taxId": tax_id,
-                "price": [{"currencyId": currency_id, "gross": gross, "net": net, "linked": False}],
-                "active": False,
-                "description": p.get("raw_description") or p.get("description") or "",
-            }
-            created = await cm.create_product(sw_payload)
-            sw_id = str(created.get("id") or created.get("data",{}).get("id") or "")
+            language_id = await cm.resolve_language_id("de-DE") if hasattr(cm, "resolve_language_id") else None
+            media_files = []
+            gallery = p.get("gallery_json") or p.get("images") or []
+            if isinstance(gallery, str):
+                try:
+                    gallery = json.loads(gallery)
+                except Exception:
+                    gallery = []
+            if not isinstance(gallery, list):
+                gallery = []
+            for item in gallery:
+                if not isinstance(item, dict):
+                    continue
+                local_path = str(item.get("local_path") or item.get("path") or "")
+                if local_path and os.path.exists(local_path):
+                    media_files.append({
+                        "local_path": local_path,
+                        "path": local_path,
+                        "mime_type": str(item.get("mime_type") or "image/jpeg"),
+                        "alt": str(item.get("alt") or p.get("title") or sku),
+                    })
+            if not media_files:
+                for item in (p.get("media") or []):
+                    if not isinstance(item, dict):
+                        continue
+                    meta = item.get("metadata_json") or {}
+                    if isinstance(meta, str):
+                        try:
+                            meta = json.loads(meta)
+                        except Exception:
+                            meta = {}
+                    local_path = str(meta.get("local_path") or meta.get("path") or "")
+                    if local_path and os.path.exists(local_path):
+                        media_files.append({"local_path": local_path, "path": local_path, "mime_type": str(meta.get("mime_type") or "image/jpeg"), "alt": str(item.get("alt_text") or p.get("title") or sku)})
+            payload = build_shopware_product_payload(p, language_id=language_id)
+            payload["productNumber"] = sku
+            payload["taxId"] = tax_id
+            payload["currencyId"] = currency_id
+            payload["active"] = False
+            preflight = dict(payload)
+            preflight["coverId"] = "pending" if media_files else ""
+            preflight["media"] = [{"mediaId": "pending"}] if media_files else []
+            gate_errors = shopware_export_payload_errors(preflight)
+            if gate_errors:
+                await _set_state(sku, "IMPORT_BLOCKED", actor=actor, message="Shopware export gate blocked payload", details={"errors": gate_errors}, validation_errors_json=gate_errors, last_error=";".join(gate_errors))
+                errors.append({"sku": sku, "error": "export_gate_blocked", "errors": gate_errors})
+                continue
+            existing_id = ""
+            try:
+                resp = await cm._request("POST", "/api/search/product", json_body={"filter": [{"type": "equals", "field": "productNumber", "value": sku}], "limit": 1}, use_admin_api=True)
+                data = resp.json() if hasattr(resp, "json") else {}
+                els = data.get("data") or []
+                if els:
+                    existing_id = str(els[0].get("id") or "")
+            except Exception:
+                pass
+            created = await cm.upsert_product_with_media(existing_id or None, payload, media_files)
+            sw_id = str(created.get("id") or existing_id or "")
             if not sw_id:
                 # Shopware create often returns 204; fallback by productNumber
                 try:
@@ -240,7 +288,7 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
                     readback = rb.json() if hasattr(rb,'json') else {"raw": str(rb)}
                 except Exception as e:
                     readback={"error":str(e)}
-            ok_readback = bool(sw_id) and isinstance(readback, dict) and not readback.get("errors") and not readback.get("error")
+            ok_readback = bool(sw_id) and isinstance(readback, dict) and not readback.get("errors") and not readback.get("error") and bool(readback.get("coverId"))
             if ok_readback:
                 await _set_state(sku,"SHOPWARE_SYNCED",actor=actor,message="Shopware readback verified",shopware_readback_json=readback, synced_at=now_iso())
                 await _set_state(sku,"READY_FOR_SALE",actor=actor,message="Ready for sale",ready_for_sale_at=now_iso())

@@ -27,8 +27,8 @@ final class HealthCheckCommand extends Command
             $output->writeln('<error>DB error: ' . $e->getMessage() . '</error>');
         }
         $output->writeln('enabled=' . ($this->config->isEnabled() ? '1' : '0'));
-        $output->writeln('middleware_base_url_configured=' . ($this->config->getMiddlewareBaseUrl() !== '' ? '1' : '0'));
-        $output->writeln('secret_configured=' . ($this->config->getSharedSecret() !== '' ? '1' : '0'));
+        $output->writeln('middleware_base_url_configured=' . ($this->config->middlewareBaseUrl() !== '' ? '1' : '0'));
+        $output->writeln('secret_configured=' . ($this->config->sharedSecret() !== '' ? '1' : '0'));
         $output->writeln('db=' . ($dbOk ? 'ok' : 'error'));
         return $dbOk ? Command::SUCCESS : Command::FAILURE;
     }

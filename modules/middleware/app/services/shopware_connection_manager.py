@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from collections.abc import Iterator
 from datetime import datetime, timezone, timedelta
@@ -104,6 +105,7 @@ class ShopwareConnectionManager:
         retry_count: int = DEFAULT_RETRY_COUNT,
         retry_delay: float = DEFAULT_RETRY_DELAY,
         host_header: str | None = None,
+        default_language: str | None = None,
     ) -> None:
         self.shop_url: str = shop_url.rstrip("/")
         self.client_id: str = client_id
@@ -113,6 +115,9 @@ class ShopwareConnectionManager:
         self.retry_count: int = retry_count
         self.retry_delay: float = retry_delay
         self.host_header: str | None = (host_header or "").strip() or None
+        self.default_language: str = str(default_language or os.getenv("SHOPWARE_DEFAULT_LANGUAGE") or "de-DE").strip()
+        self.language_id: str | None = str(os.getenv("SHOPWARE_GERMAN_LANGUAGE_ID") or "").strip() or None
+        self._language_id_resolved: bool = bool(self.language_id)
         self._client: httpx.AsyncClient | None = None
         self._token: ShopwareAuthToken | None = None
         self._request_count: int = 0
@@ -192,6 +197,29 @@ class ShopwareConnectionManager:
             return await self._authenticate()
         return self._token
 
+    async def resolve_language_id(self, locale: str | None = None) -> str | None:
+        locale = str(locale or self.default_language or "de-DE").strip()
+        if self.language_id and not locale:
+            return self.language_id
+        if locale.lower() == "de-de" and self.language_id:
+            return self.language_id
+        try:
+            response = await self._request(
+                "POST",
+                "/api/search/language",
+                json_body={"filter": [{"type": "equals", "field": "locale.code", "value": locale}], "limit": 1},
+                use_admin_api=True,
+            )
+            data = response.json() if hasattr(response, "json") else {}
+            items = data.get("data") or []
+            if items and items[0].get("id"):
+                self.language_id = str(items[0]["id"])
+                self._language_id_resolved = True
+                return self.language_id
+        except Exception:
+            pass
+        return self.language_id
+
     # ── Request Execution ───────────────────────────────────────────────
 
     async def _request(
@@ -209,6 +237,8 @@ class ShopwareConnectionManager:
         request_headers: dict[str, str] = dict(token.authorization_header)
         if self.host_header:
             request_headers["Host"] = self.host_header
+        if use_admin_api and self.language_id:
+            request_headers["sw-language-id"] = self.language_id
         if headers:
             request_headers.update(headers)
 
@@ -466,11 +496,19 @@ class ShopwareConnectionManager:
         return resp
 
     async def upload_product_media(self, *, file_path: str, file_name: str, mime_type: str = "image/jpeg", alt: str | None = None) -> str:
-        import os, uuid
+        import uuid
         await self._ensure_client()
         media_id = str(uuid.uuid4()).replace("-", "")
         await self._request("POST", "/api/media", json_body={"id": media_id, "alt": alt or file_name})
-        ext = os.path.splitext(file_name)[1].lstrip(".") or "jpg"
+        allowed_extensions = {"jpg", "jpeg", "png", "webp", "gif"}
+        mime_extensions = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
+        ext = os.path.splitext(file_name)[1].lstrip(".").lower()
+        if ext not in allowed_extensions:
+            ext = mime_extensions.get(str(mime_type or "").lower(), "")
+        if ext not in allowed_extensions:
+            raise ShopwareAPIError(0, f"unsupported_media_type:{mime_type}:{file_name}")
+        if ext == "jpeg":
+            ext = "jpg"
         base = os.path.splitext(os.path.basename(file_name))[0]
         with open(file_path, "rb") as f:
             data = f.read()
@@ -513,6 +551,7 @@ async def create_shopware_connection(
     client_id: str,
     client_secret: str,
     api_version: str = DEFAULT_API_VERSION,
+    default_language: str | None = None,
 ) -> ShopwareConnectionManager:
     """Factory function to create a configured ShopwareConnectionManager."""
     cm = ShopwareConnectionManager(
@@ -520,6 +559,7 @@ async def create_shopware_connection(
         client_id=client_id,
         client_secret=client_secret,
         api_version=api_version,
+        default_language=default_language,
     )
     await cm.__aenter__()
     return cm
