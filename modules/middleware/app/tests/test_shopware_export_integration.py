@@ -41,7 +41,7 @@ class FakeShopwareConnection:
         if method == "POST" and endpoint == "/api/search/product":
             return _Response({"data": []})
         if method == "GET" and endpoint.startswith("/api/product/"):
-            return _Response({"id": "sw-new", "coverId": self.cover_id, "translations": {LANGUAGE_ID: {"metaTitle": "SEO"}}})
+            return _Response({"data": {"id": "sw-new", "coverId": self.cover_id, "translations": {LANGUAGE_ID: {"metaTitle": "SEO"}}}})
         return _Response({"status": "ok"})
 
 

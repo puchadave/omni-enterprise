@@ -314,6 +314,8 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
                 try:
                     rb = await cm._request('GET', f"/api/product/{sw_id}", use_admin_api=True)
                     readback = rb.json() if hasattr(rb,'json') else {"raw": str(rb)}
+                    if isinstance(readback, dict) and isinstance(readback.get("data"), dict):
+                        readback = readback["data"]
                 except Exception as e:
                     readback={"error":str(e)}
             ok_readback = bool(sw_id) and isinstance(readback, dict) and not readback.get("errors") and not readback.get("error") and bool(readback.get("coverId"))
