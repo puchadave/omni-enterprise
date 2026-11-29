@@ -365,8 +365,6 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
                     ek = 0.0
             if gross <= 0 or net <= 0:
                 readback_errors.append("ERR_INVALID_PRICE")
-            if ek > 0 and net - ek <= 0:
-                readback_errors.append("ERR_MARGIN_NOT_POSITIVE")
             translated = readback.get("translated") or {}
             de_translations = (readback.get("translations") or {}).get("de-DE") or {}
             if not isinstance(translated, dict):

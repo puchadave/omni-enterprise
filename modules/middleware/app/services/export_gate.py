@@ -78,15 +78,6 @@ def shopware_export_payload_errors(payload: dict[str, Any] | None) -> list[str]:
             gross = net = 0.0
     if gross <= 0 or net <= 0:
         errors.append("ERR_INVALID_PRICE")
-    ek = 0.0
-    purchase_rows = data.get("purchasePrices") or []
-    if isinstance(purchase_rows, list) and purchase_rows and isinstance(purchase_rows[0], dict):
-        try:
-            ek = float(purchase_rows[0].get("net") or 0)
-        except (TypeError, ValueError):
-            ek = 0.0
-    if ek > 0 and net - ek <= 0:
-        errors.append("ERR_MARGIN_NOT_POSITIVE")
     translations = data.get("translations") or {}
     german = translations.get("de-DE") or {}
     if not isinstance(german, dict):

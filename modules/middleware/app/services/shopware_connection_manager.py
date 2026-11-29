@@ -552,7 +552,7 @@ class ShopwareConnectionManager:
                 "POST",
                 "/api/product-manufacturer",
                 json_body={"id": manufacturer_id, "name": clean_name},
-                use_admin_api=True,
+                use_admin_api=False,
             )
             return manufacturer_id
         except Exception:

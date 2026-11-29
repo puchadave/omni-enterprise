@@ -134,7 +134,7 @@ def test_payload_removes_model_number_and_brand_from_title_and_seo():
     assert "model" not in german["keywords"].lower()
 
 
-def test_export_gate_requires_manufacturer_tax_and_positive_margin():
+def test_export_gate_requires_manufacturer_tax_and_valid_price():
     payload = build_shopware_product_payload(_product(), language_id=LANGUAGE_ID)
     payload["coverId"] = "cover-1"
     payload["media"] = [{"mediaId": "cover-1", "position": 0}]
@@ -144,7 +144,7 @@ def test_export_gate_requires_manufacturer_tax_and_positive_margin():
     errors = shopware_export_payload_errors(payload)
     assert "ERR_MISSING_MANUFACTURER" in errors
     assert "ERR_MISSING_TAX_CLASS" in errors
-    assert "ERR_MARGIN_NOT_POSITIVE" in errors
+    assert "ERR_MARGIN_NOT_POSITIVE" not in errors
 
 
 @pytest.mark.asyncio
@@ -184,6 +184,24 @@ async def test_resolve_manufacturer_reuses_existing_id(monkeypatch):
     monkeypatch.setattr(ShopwareConnectionManager, "_request", fake_request)
     cm = object.__new__(ShopwareConnectionManager)
     assert await cm.resolve_manufacturer_id("Avanua") == "mfr-existing"
+
+
+@pytest.mark.asyncio
+async def test_resolve_manufacturer_create_skips_language_header(monkeypatch):
+    calls = []
+
+    async def fake_request(self, method, endpoint, **kwargs):
+        calls.append((method, endpoint, kwargs))
+        if endpoint == "/api/search/product-manufacturer":
+            return _Response({"data": []})
+        return _Response({})
+
+    monkeypatch.setattr(ShopwareConnectionManager, "_request", fake_request)
+    cm = object.__new__(ShopwareConnectionManager)
+    manufacturer_id = await cm.resolve_manufacturer_id("Avanua")
+    assert manufacturer_id
+    create_call = next(call for call in calls if call[1] == "/api/product-manufacturer")
+    assert create_call[2]["use_admin_api"] is False
 
 
 @pytest.mark.asyncio
