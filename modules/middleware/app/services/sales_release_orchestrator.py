@@ -52,6 +52,8 @@ def _j(v: Any, default: Any) -> Any:
 
 async def _set_state(sku: str, status: str, *, actor: str = "system", message: str = "", details: Any = None, **fields: Any) -> dict[str, Any]:
     fields.setdefault("lifecycle_status", status)
+    if status in {"IMPORTED", "SHOPWARE_SYNCED", "READY_FOR_SALE", "ONLINE"}:
+        fields.setdefault("last_error", "")
     row = await sales_state_upsert(sku, **fields)
     await lifecycle_event_add(sku, "lifecycle", status, actor=actor, message=message, details=details)
     return row
