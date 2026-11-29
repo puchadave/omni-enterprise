@@ -48,11 +48,9 @@ services:
       APP_SECRET: ${SHOPWARE_APP_SECRET:-}
     volumes:
       - ${PERSISTENT_ROOT:-/mnt/local-data}/docker-volumes/${COMPOSE_PROJECT_NAME:-omni-shopware}_data:/var/www/html
-      - ${PERSISTENT_ROOT:-/mnt/local-data}/docker-volumes/${COMPOSE_PROJECT_NAME:-omni-shopware}_db:/var/lib/mysql
+    entrypoint: []
     command: ["php", "bin/console", "messenger:consume", "async", "--sleep=1", "--time-limit=3600", "--memory-limit=512M"]
-    networks:
-      - shopware-net
-      - omni-enterprise
+    network_mode: "service:shopware"
 
   # Auto-bootstrap: erstellt Shopware-Integration (API-Keys) und registriert Connection in Middleware,
   # damit die Middleware immer eine Verbindung aufbauen kann (idempotent, best-effort).
