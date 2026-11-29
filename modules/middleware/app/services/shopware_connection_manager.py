@@ -498,8 +498,6 @@ class ShopwareConnectionManager:
     async def upload_product_media(self, *, file_path: str, file_name: str, mime_type: str = "image/jpeg", alt: str | None = None) -> str:
         import uuid
         await self._ensure_client()
-        media_id = str(uuid.uuid4()).replace("-", "")
-        await self._request("POST", "/api/media", json_body={"id": media_id, "alt": alt or file_name})
         allowed_extensions = {"jpg", "jpeg", "png", "webp", "gif"}
         mime_extensions = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
         ext = os.path.splitext(file_name)[1].lstrip(".").lower()
@@ -510,6 +508,21 @@ class ShopwareConnectionManager:
         if ext == "jpeg":
             ext = "jpg"
         base = os.path.splitext(os.path.basename(file_name))[0]
+        try:
+            existing = await self._request(
+                "POST",
+                "/api/search/media",
+                json_body={"filter": [{"type": "equals", "field": "fileName", "value": base}], "limit": 1},
+                use_admin_api=True,
+            )
+            data_json = existing.json() if hasattr(existing, "json") else {}
+            items = data_json.get("data") or []
+            if items and items[0].get("id"):
+                return str(items[0]["id"])
+        except Exception:
+            pass
+        media_id = str(uuid.uuid4()).replace("-", "")
+        await self._request("POST", "/api/media", json_body={"id": media_id, "alt": alt or file_name})
         with open(file_path, "rb") as f:
             data = f.read()
         await self._request_binary("POST", f"/api/_action/media/{media_id}/upload", params={"extension": ext, "fileName": base}, content=data, content_type=mime_type)
@@ -522,14 +535,34 @@ class ShopwareConnectionManager:
         payload["id"] = pid
         media_entries = []
         cover_id = None
-        for i, m in enumerate(media_files or []):
-            path = str(m.get("local_path") or m.get("path") or "")
-            if not path or not os.path.exists(path):
-                continue
-            media_id = await self.upload_product_media(file_path=path, file_name=os.path.basename(path), mime_type=str(m.get("mime_type") or "image/jpeg"), alt=m.get("alt"))
-            if i == 0:
-                cover_id = media_id
-            media_entries.append({"mediaId": media_id, "position": i})
+        existing_media_ids: list[str] = []
+        if product_id:
+            try:
+                resp = await self._request(
+                    "POST",
+                    "/api/search/product",
+                    json_body={"filter": [{"type": "equals", "field": "id", "value": pid}], "associations": {"media": {}}, "limit": 1},
+                    use_admin_api=True,
+                )
+                body = resp.json() if hasattr(resp, "json") else {}
+                rows = body.get("data") or []
+                if rows:
+                    existing_media_ids = [str(m.get("id")) for m in (rows[0].get("media") or []) if isinstance(m, dict) and m.get("id")]
+                    payload_cover = str(payload.get("coverId") or "")
+                    cover_id = payload_cover if payload_cover in existing_media_ids else (existing_media_ids[0] if existing_media_ids else None)
+            except Exception:
+                pass
+        if existing_media_ids:
+            media_entries = [{"mediaId": media_id, "position": i} for i, media_id in enumerate(existing_media_ids)]
+        else:
+            for i, m in enumerate(media_files or []):
+                path = str(m.get("local_path") or m.get("path") or "")
+                if not path or not os.path.exists(path):
+                    continue
+                media_id = await self.upload_product_media(file_path=path, file_name=os.path.basename(path), mime_type=str(m.get("mime_type") or "image/jpeg"), alt=m.get("alt"))
+                if i == 0:
+                    cover_id = media_id
+                media_entries.append({"mediaId": media_id, "position": i})
         if media_entries:
             payload["media"] = media_entries
             payload["coverId"] = cover_id
