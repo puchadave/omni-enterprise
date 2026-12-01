@@ -1718,6 +1718,13 @@ async def import_runs(limit: int = Query(default=10, ge=1, le=50)) -> list[dict[
     return await recent_import_runs(limit)
 
 
+@app.post("/api/pricing/recalculate-all")
+async def pricing_recalculate_all(only_missing_sale_price: bool = False, limit: int | None = None):
+    """Backfill sale_price/vk_gross/vk_net/margin for all products with EK>0 via PricingEngine (VK > EK)."""
+    from services.pricing_backfill import recalculate_all_pricing
+    return await recalculate_all_pricing(engine=runtime.pricing, only_missing_sale_price=only_missing_sale_price, limit=limit)
+
+
 @app.post("/api/pricing/calculate")
 async def calculate_price(payload: PricingRequest) -> dict[str, Any]:
     """Calculate a marketplace-ready sale price."""

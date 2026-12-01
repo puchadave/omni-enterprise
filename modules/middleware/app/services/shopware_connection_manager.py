@@ -639,24 +639,75 @@ class ShopwareConnectionManager:
         return {"id": pid, "coverId": cover_pm_id or None, "coverMediaId": target_media_id or None, "media_count": len(refreshed_rows)}
 
 
-    async def get_storefront_sales_channel_id(self) -> str | None:
-        """Resolve the active Storefront sales channel (typeId == Storefront)."""
-        for endpoint in ("/store-api/sales-channel", "/api/sales-channel"):
+    # Shopware Storefront sales-channel type id.
+    STOREFRONT_TYPE_ID = "8a243080f92e4c719546314b577cf82b"
+
+    async def _sales_channel_rows(self) -> list[dict[str, Any]]:
+        """Fetch all sales-channels via the admin search API."""
+        for endpoint, body in (
+            ("/api/search/sales-channel", {"limit": 100}),
+            ("/api/search/sales-channel", {}),
+            ("/api/sales-channel", {}),
+        ):
             try:
-                use_admin = endpoint.startswith("/api/")
-                response = await self._request("POST", endpoint, json_body={}, use_admin_api=use_admin)
+                response = await self._request("POST" if endpoint.startswith("/api/search") else "GET", endpoint, json_body=body, use_admin_api=True)
                 data = response.json() if hasattr(response, "json") else {}
-                rows = data.get("data") or [] if isinstance(data, dict) else []
+                rows = data.get("data") if isinstance(data, dict) else data
                 items = rows if isinstance(rows, list) else []
-                for row in items:
-                    if not isinstance(row, dict):
-                        continue
-                    sc_type = str(row.get("typeId") or row.get("type") or row.get("salesChannelType") or "")
-                    sc_name = str(row.get("name") or "")
-                    if "storefront" in f"{sc_type} {sc_name}".lower():
-                        return str(row.get("id") or "")
+                if items:
+                    return [r for r in items if isinstance(r, dict)]
             except Exception:
                 continue
+        return []
+
+    async def get_storefront_sales_channel_id(self) -> str | None:
+        """Resolve the active Storefront sales channel.
+
+        Priority: explicit ``SHOPWARE_STOREFRONT_SALES_CHANNEL_ID`` env override,
+        then active Storefront-typed channel (typeId == ``8a243080f92e4c719546314b577cf82b``),
+        preferring a channel whose domain matches the configured storefront URL.
+        """
+        env_id = (os.getenv("SHOPWARE_STOREFRONT_SALES_CHANNEL_ID") or os.getenv("SHOPWARE_SALES_CHANNEL_ID") or "").strip()
+        if env_id:
+            return env_id
+
+        items = await self._sales_channel_rows()
+        if not items:
+            return None
+
+        storefront_url = (os.getenv("SHOPWARE_STOREFRONT_URL") or os.getenv("STOREFRONT_URL") or self.shop_url or "").lower().rstrip("/")
+        host_hint = ""
+        for token in ("192.168.178.254", "8088", "localhost", "storefront"):
+            if token in storefront_url:
+                host_hint = token
+                break
+
+        def is_active(row: dict[str, Any]) -> bool:
+            return row.get("active", True) is not False
+
+        def is_storefront_type(row: dict[str, Any]) -> bool:
+            sc_type = str(row.get("typeId") or row.get("type") or row.get("salesChannelType") or "")
+            sc_name = str(row.get("name") or "")
+            return self.STOREFRONT_TYPE_ID in sc_type or "storefront" in f"{sc_type} {sc_name}".lower()
+
+        def domain_match(row: dict[str, Any]) -> bool:
+            if not host_hint:
+                return False
+            domains = row.get("domains") or []
+            hay = json.dumps(domains, ensure_ascii=False).lower()
+            if host_hint in hay:
+                return True
+            for key in ("url", "domain"):
+                if host_hint in str(row.get(key) or "").lower():
+                    return True
+            return False
+
+        candidates = [r for r in items if is_active(r) and is_storefront_type(r)] or [r for r in items if is_active(r)]
+        for row in candidates:
+            if domain_match(row):
+                return str(row.get("id") or "")
+        for row in candidates:
+            return str(row.get("id") or "")
         return None
 
     async def get_storefront_context(self) -> dict[str, Any]:

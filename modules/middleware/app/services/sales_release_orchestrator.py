@@ -70,6 +70,13 @@ def _score_product(p: dict[str, Any]) -> tuple[float, list[str]]:
     stock=float(p.get("stock_quantity") or p.get("stock") or 0)
     buy=float(p.get("purchase_price") or p.get("supplier_price") or 0)
     sell=float(p.get("sale_price") or p.get("retail_price") or 0)
+    if sell<=0 and buy>0:
+        # on-the-fly: VK aus EK via zentraler PricingEngine (VK > EK) statt Ablehnung
+        try:
+            from .pricing_engine import PricingEngine
+            sell=float(PricingEngine().calculate(buy)["vk_brutto"])
+        except Exception:
+            sell=0.0
     assortment = classify_product(p)
     if assortment.get("excluded_eveningwear"):
         return 0.0, ["excluded_eveningwear", f"exclusion_reason:{assortment.get('exclusion_reason') or 'formal'}"]
@@ -167,6 +174,14 @@ def _validate_product(p: dict[str, Any]) -> list[str]:
     if not str(p.get("sku") or "").strip(): errs.append("missing_sku")
     if not str(p.get("title") or "").strip(): errs.append("missing_title")
     sell=float(p.get("sale_price") or p.get("retail_price") or 0)
+    if sell<=0:
+        buy=float(p.get("purchase_price") or p.get("supplier_price") or 0)
+        if buy>0:
+            try:
+                from .pricing_engine import PricingEngine
+                sell=float(PricingEngine().calculate(buy)["vk_brutto"])
+            except Exception:
+                sell=0.0
     if sell <= 0: errs.append("invalid_price")
     imgs=_j(p.get("gallery_json"), [])
     if not imgs and not p.get("main_image_url"): errs.append("missing_images")
