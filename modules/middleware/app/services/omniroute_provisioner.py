@@ -150,10 +150,12 @@ def normalize_v1_base(url: str) -> str:
 
 
 def normalize_mgmt_base(url: str) -> str:
-    """Derive the OmniRoute management base (root, without `/v1`)."""
+    """Derive the OmniRoute management base (root, without `/v1`, `/api`, `/api/v1`)."""
     base = (url or "").strip().rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
+    for suffix in ("/api/v1", "/v1", "/api"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
     return base
 
 
@@ -480,16 +482,22 @@ async def list_existing_combos(client: httpx.AsyncClient, mgmt_base: str, header
     return out
 
 
+def _norm_model_entry(m: dict[str, Any]) -> tuple[str, str | None]:
+    model = str(m.get("model") or "")
+    pid = m.get("providerId")
+    if pid in (None, "", "auto") and is_alias_model(model):
+        pid = "auto"
+    if pid == "":
+        pid = None
+    return model, pid
+
+
 def _combo_unchanged(existing: dict[str, Any], payload: dict[str, Any]) -> bool:
     """Cheap idempotency check: same strategy + same ordered model list."""
     if str(existing.get("strategy")) != payload["strategy"]:
         return False
-    existing_models = [
-        (m.get("model"), m.get("providerId"))
-        for m in (existing.get("models") or [])
-        if isinstance(m, dict)
-    ]
-    new_models = [(m["model"], m.get("providerId")) for m in payload["models"]]
+    existing_models = [_norm_model_entry(m) for m in (existing.get("models") or []) if isinstance(m, dict)]
+    new_models = [_norm_model_entry(m) for m in payload["models"]]
     return existing_models == new_models
 
 
@@ -636,9 +644,9 @@ def load_omniroute_credentials(path: str | os.PathLike[str]) -> dict[str, str]:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Idempotenter OmniRoute-Combo-Provisioner (OMNI-CORE).")
-    parser.add_argument("--omniroute-url", default=os.getenv("OMNIROUTE_URL", DEFAULT_OMNIROUTE_URL))
-    parser.add_argument("--api-key", default=os.getenv("OMNIROUTE_API_KEY", ""))
-    parser.add_argument("--mgmt-token", default=os.getenv("OMNIROUTE_MGMT_TOKEN", ""))
+    parser.add_argument("--omniroute-url", default=None)
+    parser.add_argument("--api-key", default=None)
+    parser.add_argument("--mgmt-token", default=None)
     parser.add_argument("--config", default=os.getenv("OMNIROUTE_COMBO_CONFIG") or None)
     parser.add_argument("--credentials-file", default=os.getenv("OMNIROUTE_CREDENTIALS_FILE") or None)
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -650,14 +658,17 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = _build_arg_parser().parse_args(argv)
 
-    url = args.omniroute_url
-    api_key = args.api_key
-    mgmt_token = args.mgmt_token
+    creds: dict[str, str] = {}
     if args.credentials_file:
         creds = load_omniroute_credentials(args.credentials_file)
-        url = args.omniroute_url or creds.get("url") or url
-        api_key = api_key or creds.get("api_key", "")
-        mgmt_token = mgmt_token or creds.get("mgmt_token", "")
+    url = (
+        args.omniroute_url
+        or creds.get("url")
+        or os.getenv("OMNIROUTE_URL")
+        or DEFAULT_OMNIROUTE_URL
+    )
+    api_key = args.api_key or creds.get("api_key") or os.getenv("OMNIROUTE_API_KEY", "")
+    mgmt_token = args.mgmt_token or creds.get("mgmt_token") or os.getenv("OMNIROUTE_MGMT_TOKEN", "")
 
     summary = asyncio.run(
         provision_omniroute_combos(
