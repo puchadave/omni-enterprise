@@ -24,7 +24,7 @@ class AiImportController extends AbstractController
     {
         $this->denyUnlessAcl($context, 'omnicore_connector:read');
         $query = array_filter([
-            'limit' => $request->query->get('limit', 100),
+            'limit' => $request->query->get('limit', 500),
             'offset' => $request->query->get('offset', 0),
             'status' => $request->query->get('status'),
             'search' => $request->query->get('search'),
@@ -45,7 +45,7 @@ class AiImportController extends AbstractController
     {
         $this->denyUnlessAcl($context, 'omnicore_connector:update');
         $payload = json_decode($request->getContent(), true);
-        $limit = is_array($payload) ? (int) ($payload['limit'] ?? 100) : 100;
+        $limit = is_array($payload) ? (int) ($payload['limit'] ?? 500) : 500;
         $minScore = is_array($payload) ? (float) ($payload['minScore'] ?? $payload['min_score'] ?? 55.0) : 55.0;
         $result = $this->middleware->selectCandidates(max(1, min($limit, 500)), max(0, min($minScore, 100)));
         return new JsonResponse($result);
@@ -91,7 +91,7 @@ class AiImportController extends AbstractController
     public function getJobItems(string $jobId, Request $request, Context $context): JsonResponse
     {
         $this->denyUnlessAcl($context, 'omnicore_connector:read');
-        $limit = max(1, min((int) $request->query->get('limit', 100), 500));
+        $limit = max(1, min((int) $request->query->get('limit', 500), 500));
         $offset = max(0, (int) $request->query->get('offset', 0));
         try {
             return new JsonResponse(['status' => 'ok', 'items' => $this->jobs->getJobItems($jobId, $limit, $offset)]);

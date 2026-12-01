@@ -27,7 +27,7 @@ Shopware.Component.register('omnicore-ai-import-list', {
                 search: '',
                 status: '',
                 minScore: 55,
-                limit: 50,
+                limit: 500,
             },
         };
     },

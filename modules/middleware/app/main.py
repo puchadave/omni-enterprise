@@ -249,6 +249,11 @@ RBAC_RULES: list[tuple[str, tuple[str, ...], str]] = [
     ("GET", ("/ui/trend-intelligence",), "trends.read"),
     ("GET", ("/ui/knowledge-base",), "system.read"),
     ("GET", ("/api/import/matterhorn/preview",), "matterhorn.read"),
+    # Chat workflow control-plane (read + execute)
+    ("GET", ("/api/chat/",), "ai.configure"),
+    ("POST", ("/api/chat/",), "ai.configure"),
+    # Shopware inbound webhooks (signed, idempotent)
+    ("POST", ("/api/webhooks/shopware",), "shopware.configure"),
 ]
 
 
@@ -1074,11 +1079,12 @@ def _required_permission(method: str, path: str) -> str | None:
 def _has_permission(principal: dict[str, Any], permission: str | None) -> bool:
     if not permission:
         return False
+    if permission == "system.unclassified":
+        # Deny-by-default: unclassified endpoints require an explicit grant.
+        return str(permission) in set(principal.get("permissions") or [])
     perms = set(principal.get("permissions") or [])
     if "*" in perms or principal.get("role") == "SUPERADMIN":
         return True
-    if permission == "system.unclassified":
-        return permission in perms
     return permission in perms
 
 
@@ -1368,8 +1374,13 @@ def _decorate_product_view(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             item["excluded_eveningwear"] = bool(assortment.get("excluded_eveningwear"))
             item["exclusion_reason"] = assortment.get("exclusion_reason") or ""
             ek = float(item.get("supplier_price") or item.get("purchase_price") or 0)
-            vk = float(item.get("sale_price") or item.get("retail_price") or item.get("price") or 0)
+            vk_gross = float(item.get("sale_price") or item.get("retail_price") or item.get("price") or 0)
+            tax_rate = float(item.get("tax_rate") or item.get("tax") or 19.0)
+            vk = vk_gross / (1 + tax_rate / 100.0) if vk_gross > 0 else 0.0
             if ek > 0 and vk > 0:
+                item["ek_netto"] = round(ek, 2)
+                item["vk_gross"] = round(vk_gross, 2)
+                item["vk_netto"] = round(vk, 2)
                 item["margin_abs"] = round(vk - ek, 2)
                 item["margin_pct"] = round((vk - ek) / vk * 100.0, 2)
         except Exception:
@@ -2330,11 +2341,11 @@ class SalesReleaseValidateRequest(BaseModel):
     skus: list[str] = Field(default_factory=list)
 
 class SalesReleaseImportRequest(BaseModel):
-    limit: int = Field(default=100, ge=1, le=500)
+    limit: int = Field(default=int(os.getenv("DEFAULT_IMPORT_LIMIT", "500") or 500), ge=1, le=500)
     skus: list[str] = Field(default_factory=list)
 
 @app.post("/api/sales-release/select")
-async def sales_release_select(limit: int = Query(default=50, ge=1, le=500), min_score: float = Query(default=55.0, ge=0, le=100), principal: dict[str, Any] = Depends(get_current_principal)):
+async def sales_release_select(limit: int = Query(default=int(os.getenv("DEFAULT_IMPORT_LIMIT", "500") or 500), ge=1, le=500), min_score: float = Query(default=55.0, ge=0, le=100), principal: dict[str, Any] = Depends(get_current_principal)):
     return await mid_select_products(limit=limit, min_score=min_score, actor=str(principal.get("username") or principal.get("user_id") or "api"))
 
 @app.post("/api/sales-release/validate")
@@ -2342,7 +2353,7 @@ async def sales_release_validate(payload: SalesReleaseValidateRequest | None = N
     return await mid_validate_selected(actor=str(principal.get("username") or principal.get("user_id") or "api"), skus=(payload.skus if payload else None))
 
 @app.post("/api/sales-release/import-shopware")
-async def sales_release_import(payload: SalesReleaseImportRequest | None = None, limit: int = Query(default=100, ge=1, le=500), principal: dict[str, Any] = Depends(get_current_principal)):
+async def sales_release_import(payload: SalesReleaseImportRequest | None = None, limit: int = Query(default=int(os.getenv("DEFAULT_IMPORT_LIMIT", "500") or 500), ge=1, le=500), principal: dict[str, Any] = Depends(get_current_principal)):
     effective_limit = payload.limit if payload else limit
     skus = payload.skus if payload else None
     return await mid_import_to_shopware(runtime, limit=effective_limit, actor=str(principal.get("username") or principal.get("user_id") or "api"), skus=skus)
@@ -2363,7 +2374,7 @@ async def sales_release_state(limit: int = Query(default=200, ge=1, le=2000)):
     }
 
 @app.get("/api/sales-release/candidates")
-async def sales_release_candidates(limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0), status: str | None = Query(default=None), search: str | None = Query(default=None), min_score: float | None = Query(default=None, ge=0, le=100)):
+async def sales_release_candidates(limit: int = Query(default=int(os.getenv("DEFAULT_IMPORT_LIMIT", "500") or 500), ge=1, le=500), offset: int = Query(default=0, ge=0), status: str | None = Query(default=None), search: str | None = Query(default=None), min_score: float | None = Query(default=None, ge=0, le=100)):
     return await mid_list_ai_candidates(limit=limit, offset=offset, status=status, search=search, min_score=min_score)
 
 @app.get("/api/sales-release/candidates/{sku}")
@@ -2944,6 +2955,17 @@ async def generate_shopware_seo(payload: ShopwareDescriptionRequest):
     
     result = seo_center.generate_seo_data(cp)
     return {"status": "ok", "seo": result}
+
+@app.post("/api/shopware/category-sync")
+async def shopware_category_sync():
+    """Sync source (Matterhorn) categories into the Shopware storefront category tree."""
+    from services.shopware_category_sync import ShopwareCategorySync
+
+    conns = (getattr(runtime, "shopware_connections", {}) or {}) if runtime is not None else {}
+    cm = next(iter((conns or {}).values()), None) if conns else None
+    sync = ShopwareCategorySync(cm)
+    result = await sync.sync(source_categories=None, navigation_category_id=None, create_missing=True, update_descriptions=True)
+    return {"status": "ok", **result}
 
 # ---------------------------------------------------------------------------
 # Competitor Intelligence API

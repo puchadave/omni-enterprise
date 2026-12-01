@@ -93,29 +93,41 @@ def _psychological_round(price: float, mode: str = "point_99") -> float:
     return round(candidate, 2)
 
 
+_CENTRAL_PRICING_ENGINE: Any = None
+
+
+def get_central_pricing_engine() -> Any:
+    """Return the central deterministic PricingEngine (singleton, env-configurable)."""
+    global _CENTRAL_PRICING_ENGINE
+    if _CENTRAL_PRICING_ENGINE is None:
+        from services.pricing_engine import PricingEngine
+        _CENTRAL_PRICING_ENGINE = PricingEngine()
+    return _CENTRAL_PRICING_ENGINE
+
+
 def calculate_vk_from_ek(ek_net: float, *, tax_rate: float = 19.0, target_margin_pct: float | None = None, min_margin_pct: float | None = None, rounding: str | None = None) -> dict[str, float]:
-    ek = max(0.0, _to_float(ek_net, 0.0))
-    tax = _to_float(tax_rate, 19.0)
-    if tax < 0: tax = 19.0
-    target = _to_float(os.getenv("DEFAULT_TARGET_MARGIN_PCT", "30"), 30.0) if target_margin_pct is None else _to_float(target_margin_pct, 30.0)
-    min_m = _to_float(os.getenv("MIN_MARGIN_PCT", "12"), 12.0) if min_margin_pct is None else _to_float(min_margin_pct, 12.0)
-    round_mode = (rounding or os.getenv("PRICE_ROUNDING_MODE", "point_99")).strip().lower()
-    target = max(min_m, min(target, 95.0))
-    min_m = max(0.0, min(min_m, 95.0))
-    if ek <= 0:
-        return {"ek_net": 0.0, "vk_net": 0.0, "vk_brutto": 0.0, "margin_abs": 0.0, "margin_pct": 0.0, "tax_rate": tax}
-    vk_net = ek / (1 - (target / 100.0))
-    vk_brutto = _psychological_round(vk_net * (1 + tax / 100.0), round_mode)
-    vk_net = vk_brutto / (1 + tax / 100.0)
-    margin_abs = vk_net - ek
-    margin_pct = (margin_abs / vk_net * 100.0) if vk_net > 0 else 0.0
-    if margin_pct < min_m and vk_net > 0:
-        vk_net = ek / (1 - (min_m / 100.0))
-        vk_brutto = _psychological_round(vk_net * (1 + tax / 100.0), round_mode)
-        vk_net = vk_brutto / (1 + tax / 100.0)
-        margin_abs = vk_net - ek
-        margin_pct = (margin_abs / vk_net * 100.0) if vk_net > 0 else 0.0
-    return {"ek_net": round(ek, 4), "vk_net": round(vk_net, 4), "vk_brutto": round(vk_brutto, 2), "margin_abs": round(margin_abs, 4), "margin_pct": round(margin_pct, 2), "tax_rate": round(tax, 2)}
+    """Deterministic EK -> VK calculation via the central PricingEngine.
+
+    Returns net/gross selling price plus margin. Enforces the invariant that a
+    positive EK always results in a strictly greater gross VK (EK == VK prevented).
+    """
+    engine = get_central_pricing_engine()
+    result = engine.calculate(
+        max(0.0, _to_float(ek_net, 0.0)),
+        target_margin_pct=engine.target_margin_pct if target_margin_pct is None else target_margin_pct,
+        min_margin_pct=engine.min_margin_pct if min_margin_pct is None else min_margin_pct,
+        min_margin_eur=engine.min_margin_eur,
+        tax_rate=engine.tax_rate if tax_rate is None else tax_rate,
+        rounding=engine.rounding if rounding is None else rounding,
+    )
+    return {
+        "ek_net": float(result.get("ek_net") or 0.0),
+        "vk_net": float(result.get("vk_net") or 0.0),
+        "vk_brutto": float(result.get("vk_brutto") or 0.0),
+        "margin_abs": float(result.get("margin_abs") or 0.0),
+        "margin_pct": float(result.get("margin_pct") or 0.0),
+        "tax_rate": float(result.get("tax_rate") or 0.0),
+    }
 
 
 def _to_int(v: Any, default: int = 0) -> int:
@@ -728,7 +740,7 @@ class MatterhornUniversalImporter:
                 normalized.append(p)
         return normalized
 
-    async def preview_products(self, *, feed_url: str | None = None, save: bool = True, limit: int = 50, content: str | bytes | None = None, filename: str | None = None, format_hint: str | None = None) -> Dict[str, Any]:
+    async def preview_products(self, *, feed_url: str | None = None, save: bool = True, limit: int | None = None, content: str | bytes | None = None, filename: str | None = None, format_hint: str | None = None) -> Dict[str, Any]:
         try:
             text, resolved_url, fname = await self._load_source(feed_url=feed_url, content=content, filename=filename)
             fmt, rows = parse_lossless(text, fname, format_hint)
@@ -741,6 +753,7 @@ class MatterhornUniversalImporter:
             validation = _validate_products(products)
             src_material = f"{resolved_url}|{fmt}|{len(products)}|" + "|".join([str(p.get('sku',''))+':'+str(p.get('supplier_price',''))+':'+str(p.get('stock_quantity','')) for p in products[:200]])
             source_hash = hashlib.sha256(src_material.encode("utf-8", errors="ignore")).hexdigest()
+            eff_limit = int(limit) if limit is not None else int(os.getenv("DEFAULT_IMPORT_LIMIT", "500") or 500)
             summary = {
                 "feed_url": resolved_url,
                 "filename": fname,
@@ -750,10 +763,10 @@ class MatterhornUniversalImporter:
                 "invalid": validation.get("invalid", 0),
                 "variants_detected": sum(len(p.get("variants") or []) for p in products),
                 "dynamic_attributes_detected": sum(len(p.get("attributes") or []) for p in products),
-                "sample_count": min(limit, len(products)),
+                "sample_count": min(eff_limit, len(products)),
             }
             preview_id = str(uuid.uuid4())
-            sample = products[: max(0, min(limit, 200))]
+            sample = products[: max(0, min(eff_limit, 200))]
             if save:
                 await matterhorn_save_preview(preview_id=preview_id, feed_url=resolved_url, status=validation.get("status", "ok"), summary=summary, items=sample, validation=validation, source_hash=source_hash)
             await write_log("INFO", "matterhorn_preview", f"Preview generated: {len(products)} items ({validation.get('status')})", {"feed_url": resolved_url, "preview_id": preview_id, "format": fmt})

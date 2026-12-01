@@ -49,7 +49,7 @@ class MiddlewareApiClient
     }
 
     /** @return array<string,mixed> */
-    public function selectCandidates(int $limit = 100, float $minScore = 55.0): array
+    public function selectCandidates(int $limit = 500, float $minScore = 55.0): array
     {
         return $this->request('POST', '/sales-release/select', ['query' => ['limit' => $limit, 'min_score' => $minScore]]);
     }
@@ -61,7 +61,7 @@ class MiddlewareApiClient
     }
 
     /** @param string[] $skus */
-    public function importCandidates(array $skus = [], int $limit = 100): array
+    public function importCandidates(array $skus = [], int $limit = 500): array
     {
         return $this->request('POST', '/sales-release/import-shopware', ['json' => ['skus' => array_values($skus), 'limit' => $limit]]);
     }

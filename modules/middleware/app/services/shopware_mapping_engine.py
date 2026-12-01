@@ -547,7 +547,20 @@ def _shopware_keywords(product: dict, fallback_name: str) -> str:
     return ", ".join([str(k) for k in values[:20]])
 
 
-def build_shopware_product_payload(product: dict, media_ids: list[str] | None = None, cover_id: str | None = None, language_id: str | None = None) -> dict:
+def _get_pricing_engine() -> Any:
+    from services.pricing_engine import PricingEngine
+    return PricingEngine()
+
+
+def build_shopware_product_payload(
+    product: dict,
+    media_ids: list[str] | None = None,
+    cover_id: str | None = None,
+    language_id: str | None = None,
+    sales_channel_id: str | None = None,
+    category_ids: list[str] | None = None,
+    navigation_category_id: str | None = None,
+) -> dict:
     raw_title = product.get("title") or product.get("name") or product.get("sku") or "Produkt"
     title = _product_display_title(product, raw_title)[:255]
     brand = _manufacturer_name(product)
@@ -564,7 +577,20 @@ def build_shopware_product_payload(product: dict, media_ids: list[str] | None = 
         translations[resolved_language_id] = dict(german_translation)
     tax_rate = float(product.get("tax_rate") or product.get("tax") or 19.0)
     ek = float(product.get("purchase_price") or product.get("ek_net") or product.get("supplier_price") or 0.0)
-    vk = float(product.get("sale_price") or product.get("vk_brutto") or product.get("price") or 0.0)
+    provided_vk = float(product.get("sale_price") or product.get("vk_brutto") or product.get("price") or 0.0)
+
+    # Central deterministic pricing: guarantees vk_gross > ek when ek > 0 (EK == VK prevented).
+    pricing = _get_pricing_engine().calculate(
+        ek,
+        target_margin_pct=_get_pricing_engine().target_margin_pct,
+        min_margin_pct=_get_pricing_engine().min_margin_pct,
+        min_margin_eur=_get_pricing_engine().min_margin_eur,
+        tax_rate=_get_pricing_engine().tax_rate,
+        rounding=_get_pricing_engine().rounding,
+    )
+    vk_gross = provided_vk if (ek <= 0 or provided_vk > ek) else float(pricing.get("vk_brutto") or 0.0)
+    vk_netto = vk_gross / (1 + tax_rate / 100.0) if vk_gross > 0 else 0.0
+
     payload = {
         "productNumber": str(product.get("sku") or product.get("productNumber") or ""),
         "name": title,
@@ -573,8 +599,8 @@ def build_shopware_product_payload(product: dict, media_ids: list[str] | None = 
         "metaDescription": meta_desc,
         "keywords": keywords,
         "translations": translations,
-        "taxId": product.get("taxId"),
-        "price": [{"currencyId": product.get("currencyId") or "b7d2554b0ce847cd82f3ac9bd1c0dfca", "gross": round(vk,2), "net": round(vk/(1+tax_rate/100.0),2), "linked": True}],
+        "taxId": product.get("taxId") or "01994d23acaa735295fdd1be0ed54aff",
+        "price": [{"currencyId": product.get("currencyId") or "b7d2554b0ce847cd82f3ac9bd1c0dfca", "gross": round(vk_gross,2), "net": round(vk_netto,2), "linked": True}],
         "purchasePrices": [{"currencyId": product.get("currencyId") or "b7d2554b0ce847cd82f3ac9bd1c0dfca", "gross": round(ek*(1+tax_rate/100.0),2), "net": round(ek,2), "linked": True}] if ek>0 else [],
         "stock": int(float(product.get("stock_quantity") or product.get("stock") or 0)),
         "ean": str(product.get("ean") or "") or None,
@@ -583,6 +609,13 @@ def build_shopware_product_payload(product: dict, media_ids: list[str] | None = 
     manufacturer_id = str(product.get("manufacturerId") or "").strip()
     if manufacturer_id:
         payload["manufacturerId"] = manufacturer_id
+    if sales_channel_id:
+        payload["salesChannelId"] = str(sales_channel_id)
+        payload["visibilities"] = [{"salesChannelId": str(sales_channel_id), "visibility": 30}]
+    if category_ids:
+        payload["categories"] = [str(c) for c in category_ids if str(c).strip()]
+    elif navigation_category_id:
+        payload["categories"] = [str(navigation_category_id)]
     if media_ids:
         payload["media"] = [{"mediaId": mid, "position": i} for i, mid in enumerate(media_ids)]
         payload["coverId"] = cover_id or media_ids[0]

@@ -112,7 +112,7 @@ class AiImportJobService
     }
 
     /** @return array<int,array<string,mixed>> */
-    public function getJobItems(string $jobIdHex, int $limit = 100, int $offset = 0): array
+    public function getJobItems(string $jobIdHex, int $limit = 500, int $offset = 0): array
     {
         $rows = $this->connection->fetchAllAssociative(
             'SELECT * FROM omnicore_ai_import_job_item WHERE job_id = :jobId ORDER BY created_at ASC LIMIT :limit OFFSET :offset',
@@ -259,7 +259,7 @@ class AiImportJobService
         foreach (['status', 'search', 'min_score', 'limit', 'offset'] as $k) {
             if (isset($filters[$k]) && $filters[$k] !== '' && $filters[$k] !== null) $q[$k] = $filters[$k];
         }
-        if (!isset($q['limit'])) $q['limit'] = min(500, max(1, (int) ($filters['limit'] ?? 100)));
+        if (!isset($q['limit'])) $q['limit'] = min(500, max(1, (int) ($filters['limit'] ?? 500)));
         return $q;
     }
 

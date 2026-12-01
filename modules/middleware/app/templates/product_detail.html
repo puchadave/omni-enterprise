@@ -28,7 +28,9 @@
                 <h4 class="text-slate-400 text-sm">Einkaufspreis</h4>
                 <p class="text-3xl font-bold text-emerald-400">{{ product.supplier_price }} €</p>
                 {% set ek = (product.supplier_price or product.purchase_price or 0)|float %}
-                {% set vk = (product.retail_price or product.sale_price or 0)|float %}
+                {% set vk_gross = (product.retail_price or product.sale_price or 0)|float %}
+                {% set tax_rate = (product.tax_rate or product.tax or 19)|float %}
+                {% set vk = vk_gross / (1 + tax_rate/100) if vk_gross > 0 else 0 %}
                 {% set margin_pct = ((vk - ek) / vk * 100) if vk > 0 else 0 %}
                 <p class="text-slate-500 text-sm">Marge: {{ '%.2f'|format(margin_pct) }}% · {{ '%.2f'|format(vk - ek) }} €</p>
                 {% if product.excluded_eveningwear %}
@@ -39,7 +41,8 @@
             </div>
             <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl">
                 <h4 class="text-slate-400 text-sm">Verkaufspreis</h4>
-                <p class="text-3xl font-bold text-emerald-400">{{ product.retail_price }} €</p>
+                <p class="text-3xl font-bold text-emerald-400">{{ product.retail_price or product.sale_price or 0 }} €</p>
+                <p class="text-slate-500 text-sm">VK netto: {{ '%.2f'|format((product.retail_price or product.sale_price or 0) / (1 + ((product.tax_rate or product.tax or 19)|float)/100))) }} € · EK netto: {{ '%.2f'|format(product.supplier_price or product.purchase_price or 0) }} €</p>
                 <p class="text-slate-500 text-sm">Puffer-Bestand: {{ product.buffered_stock }}</p>
             </div>
         </div>

@@ -29,6 +29,9 @@ from database import (
 
 from .assortment_profile import classify_product
 
+DEFAULT_IMPORT_LIMIT: int = int(os.getenv("DEFAULT_IMPORT_LIMIT", "500") or 500)
+"""Default number of candidate products per selection/import batch (configurable via env)."""
+
 LIFECYCLE = [
     "DISCOVERED","AI_ANALYZED","AI_SELECTED","VALIDATED","IMPORT_APPROVED",
     "IMPORTED","SHOPWARE_SYNCED","READY_FOR_SALE","ONLINE"
@@ -138,7 +141,7 @@ def _candidate_payload(p: dict[str, Any], state: dict[str, Any]) -> dict[str, An
     }
 
 
-async def select_products(*, limit: int = 50, min_score: float = 55.0, actor: str = "system") -> dict[str, Any]:
+async def select_products(*, limit: int = DEFAULT_IMPORT_LIMIT, min_score: float = 55.0, actor: str = "system") -> dict[str, Any]:
     products = await list_products(limit=max(limit*3,100))
     selected=[]; rejected=[]
     for p in products:
@@ -192,7 +195,7 @@ async def validate_selected(*, actor: str = "system", skus: list[str] | None = N
     return {"status":"ok","approved":ok,"blocked":blocked,"counts":{"approved":len(ok),"blocked":len(blocked),"scanned":len(selected)}}
 
 
-async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "system", skus: list[str] | None = None) -> dict[str, Any]:
+async def import_to_shopware(runtime: Any, *, limit: int = DEFAULT_IMPORT_LIMIT, actor: str = "system", skus: list[str] | None = None) -> dict[str, Any]:
     approved = await sales_state_list(limit=5000, status="IMPORT_APPROVED")
     wanted = {str(s).strip() for s in (skus or []) if str(s).strip()}
     if wanted:
@@ -285,7 +288,42 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
                             })
                 except Exception as exc:
                     await write_log("WARN", "shopware_media_ingest_failed", f"Image ingestion failed for {sku}: {exc}", {"sku": sku})
-            payload = build_shopware_product_payload(p, language_id=language_id)
+            storefront_ctx: dict[str, Any] = {}
+            try:
+                if hasattr(cm, "get_storefront_context"):
+                    storefront_ctx = (await cm.get_storefront_context()) or {}
+            except Exception as _ctx_exc:
+                storefront_ctx = {}
+            sales_channel_id = str(storefront_ctx.get("sales_channel_id") or "") or None
+            navigation_category_id = str(storefront_ctx.get("navigation_category_id") or "") or None
+            category_ids: list[str] = []
+            raw_product_categories = p.get("categories") or ([p.get("category")] if p.get("category") else [])
+            cat_names: list[str] = []
+            if isinstance(raw_product_categories, str):
+                cat_names = [c.strip() for c in raw_product_categories.replace(">", "/").split("/") if c.strip()]
+            elif isinstance(raw_product_categories, list):
+                cat_names = [str(c).strip() for c in raw_product_categories if str(c).strip()]
+            if not cat_names:
+                cat_names = [str(p.get("category") or "").strip()] if str(p.get("category") or "").strip() else []
+            for cname in cat_names:
+                if not cname or cname in category_ids:
+                    continue
+                try:
+                    from database import list_categories, upsert_category
+                    for cat_row in await list_categories(limit=2000):
+                        cat_name = str(cat_row.get("name") or cat_row.get("title") or "")
+                        if cat_name.strip().lower() == cname.strip().lower() and str(cat_row.get("id") or ""):
+                            category_ids.append(str(cat_row.get("id")))
+                            break
+                except Exception:
+                    pass
+            payload = build_shopware_product_payload(
+                p,
+                language_id=language_id,
+                sales_channel_id=sales_channel_id,
+                category_ids=category_ids,
+                navigation_category_id=navigation_category_id,
+            )
             payload["productNumber"] = sku
             payload["taxId"] = tax_id
             payload["currencyId"] = currency_id
@@ -404,7 +442,21 @@ async def import_to_shopware(runtime: Any, *, limit: int = 100, actor: str = "sy
         except Exception as e:
             await _set_state(sku,"IMPORT_BLOCKED",actor=actor,message="Shopware import failed",last_error=str(e)[:500])
             errors.append({"sku":sku,"error":str(e)[:300]})
-    return {"status":"ok","imported":results,"errors":errors,"counts":{"imported":len(results),"errors":len(errors)}}
+    # After batch completion: refresh Shopware index/cache so newly released
+    # products become immediately visible & searchable in the Storefront.
+    index_result: dict[str, Any] = {"status": "ok", "refreshed": False, "sales_channel_id": sales_channel_id}
+    try:
+        if hasattr(cm, "sync_storefront_index"):
+            index_result = await cm.sync_storefront_index(sales_channel_id)
+    except Exception as _idx_exc:
+        index_result = {"status": "error", "refreshed": False, "sales_channel_id": sales_channel_id, "errors": [f"ERR_INDEX_REFRESH_FAILED:{str(_idx_exc)[:120]}"]}
+    return {
+        "status": "ok",
+        "imported": results,
+        "errors": errors,
+        "counts": {"imported": len(results), "errors": len(errors)},
+        "storefront_index": index_result,
+    }
 
 
 async def run_preflight(runtime: Any) -> dict[str, Any]:

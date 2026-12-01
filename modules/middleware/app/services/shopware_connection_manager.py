@@ -639,6 +639,75 @@ class ShopwareConnectionManager:
         return {"id": pid, "coverId": cover_pm_id or None, "coverMediaId": target_media_id or None, "media_count": len(refreshed_rows)}
 
 
+    async def get_storefront_sales_channel_id(self) -> str | None:
+        """Resolve the active Storefront sales channel (typeId == Storefront)."""
+        for endpoint in ("/store-api/sales-channel", "/api/sales-channel"):
+            try:
+                use_admin = endpoint.startswith("/api/")
+                response = await self._request("POST", endpoint, json_body={}, use_admin_api=use_admin)
+                data = response.json() if hasattr(response, "json") else {}
+                rows = data.get("data") or [] if isinstance(data, dict) else []
+                items = rows if isinstance(rows, list) else []
+                for row in items:
+                    if not isinstance(row, dict):
+                        continue
+                    sc_type = str(row.get("typeId") or row.get("type") or row.get("salesChannelType") or "")
+                    sc_name = str(row.get("name") or "")
+                    if "storefront" in f"{sc_type} {sc_name}".lower():
+                        return str(row.get("id") or "")
+            except Exception:
+                continue
+        return None
+
+    async def get_storefront_context(self) -> dict[str, Any]:
+        """Resolve active Storefront context: sales channel + navigation category."""
+        ctx: dict[str, Any] = {
+            "sales_channel_id": None,
+            "navigation_category_id": None,
+            "language_id": None,
+            "currency_id": None,
+        }
+        sales_channel_id = await self.get_storefront_sales_channel_id()
+        ctx["sales_channel_id"] = sales_channel_id
+        if sales_channel_id:
+            try:
+                resp = await self._request(
+                    "POST",
+                    "/api/search/sales-channel",
+                    json_body={"filter": [{"type": "equals", "field": "id", "value": str(sales_channel_id)}], "limit": 1},
+                    use_admin_api=True,
+                )
+                data = resp.json() if hasattr(resp, "json") else {}
+                rows = data.get("data") or [] if isinstance(data, dict) else []
+                items = rows if isinstance(rows, list) else []
+                if items and isinstance(items[0], dict):
+                    ctx["navigation_category_id"] = str(items[0].get("navigationCategoryId") or "") or None
+            except Exception:
+                pass
+        return ctx
+
+    async def sync_storefront_index(self, sales_channel_id: str | None = None) -> dict[str, Any]:
+        """Trigger Shopware index/cache refresh for storefront product visibility."""
+        result: dict[str, Any] = {"status": "ok", "refreshed": False, "sales_channel_id": sales_channel_id, "errors": []}
+        channel_id = str(sales_channel_id or (await self.get_storefront_sales_channel_id()) or "") or None
+        if not channel_id:
+            result["errors"].append("ERR_STOREFRONT_CHANNEL_MISSING")
+            return result
+        try:
+            # Shopware bulk search indexing endpoint (admin)
+            resp = await self._request(
+                "POST",
+                "/api/_action/indexing",
+                json_body={"indexId": "product_search", "forceRefresh": True, "salesChannelId": channel_id},
+                use_admin_api=True,
+            )
+            result["status"] = "ok"
+            result["refreshed"] = True
+        except Exception as exc:
+            result["status"] = "error"
+            result["errors"].append(f"ERR_INDEX_REFRESH_FAILED:{str(exc)[:120]}")
+        return result
+
 # ── Module-level convenience ──────────────────────────────────────────────
 
 async def create_shopware_connection(
