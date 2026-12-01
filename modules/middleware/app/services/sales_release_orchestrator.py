@@ -457,8 +457,9 @@ async def import_to_shopware(runtime: Any, *, limit: int = DEFAULT_IMPORT_LIMIT,
     # products become immediately visible & searchable in the Storefront.
     index_result: dict[str, Any] = {"status": "ok", "refreshed": False, "sales_channel_id": sales_channel_id}
     try:
-        if hasattr(cm, "sync_storefront_index"):
-            index_result = await cm.sync_storefront_index(sales_channel_id)
+        cm_index = cm0 or next(iter((getattr(runtime,'shopware_connections',{}) or {}).values()), None)
+        if cm_index is not None and hasattr(cm_index, "sync_storefront_index"):
+            index_result = await cm_index.sync_storefront_index(sales_channel_id)
     except Exception as _idx_exc:
         index_result = {"status": "error", "refreshed": False, "sales_channel_id": sales_channel_id, "errors": [f"ERR_INDEX_REFRESH_FAILED:{str(_idx_exc)[:120]}"]}
     return {
