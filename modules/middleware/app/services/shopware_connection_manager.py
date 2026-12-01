@@ -114,6 +114,13 @@ class ShopwareConnectionManager:
         self.timeout: float = timeout
         self.retry_count: int = retry_count
         self.retry_delay: float = retry_delay
+        # HTTP 429 rate-limit hardening
+        self.rate_limit_retries: int = int(os.getenv("SHOPWARE_RATE_LIMIT_RETRIES", "5") or 5)
+        self.rate_limit_backoff: list[float] = [2.0, 4.0, 8.0, 15.0, 30.0]
+        try:
+            self.sync_delay: float = max(0.0, float(os.getenv("SHOPWARE_SYNC_DELAY_MS", "250") or 250) / 1000.0)
+        except (TypeError, ValueError):
+            self.sync_delay = 0.25
         self.host_header: str | None = (host_header or "").strip() or None
         self.default_language: str = str(default_language or os.getenv("SHOPWARE_DEFAULT_LANGUAGE") or "de-DE").strip()
         self.language_id: str | None = str(os.getenv("SHOPWARE_GERMAN_LANGUAGE_ID") or "").strip() or None
@@ -222,6 +229,34 @@ class ShopwareConnectionManager:
 
     # ── Request Execution ───────────────────────────────────────────────
 
+    @staticmethod
+    def _retry_after_seconds(response: httpx.Response) -> float | None:
+        """Read Retry-After header or Shopware 429 body meta.parameters.seconds."""
+        header = response.headers.get("Retry-After")
+        if header:
+            try:
+                return max(0.0, float(header))
+            except (TypeError, ValueError):
+                pass
+        try:
+            body = response.json()
+        except Exception:
+            return None
+        if isinstance(body, dict):
+            errors = body.get("errors") or []
+            if isinstance(errors, list):
+                for err in errors:
+                    if not isinstance(err, dict):
+                        continue
+                    params = (err.get("meta") or {}).get("parameters") or {}
+                    secs = params.get("seconds") or params.get("retry_after")
+                    if secs is not None:
+                        try:
+                            return max(0.0, float(secs))
+                        except (TypeError, ValueError):
+                            continue
+        return None
+
     async def _request(
         self,
         method: str,
@@ -243,7 +278,8 @@ class ShopwareConnectionManager:
             request_headers.update(headers)
 
         last_exception: Exception | None = None
-        for attempt in range(self.retry_count + 1):
+        max_attempts = max(self.retry_count, self.rate_limit_retries) + 1
+        for attempt in range(max_attempts):
             try:
                 self._request_count += 1
                 response = await self._client.request(
@@ -255,10 +291,12 @@ class ShopwareConnectionManager:
                     timeout=self.timeout,
                 )
 
-                # Rate limit handling
+                # Rate limit handling: exponential backoff + Retry-After header,
+                # at least 5 retries (2s,4s,8s,15s,30s) for HTTP 429.
                 if response.status_code == 429:
-                    retry_after = response.headers.get("Retry-After")
-                    delay = float(retry_after) if retry_after else self.retry_delay * (2 ** attempt)
+                    retry_after = self._retry_after_seconds(response)
+                    backoff_idx = min(attempt, len(self.rate_limit_backoff) - 1)
+                    delay = retry_after if retry_after is not None else self.rate_limit_backoff[backoff_idx]
                     await __import__("asyncio").sleep(delay)
                     last_exception = ShopwareRateLimitError(
                         response.status_code, "Rate limit hit", response.text

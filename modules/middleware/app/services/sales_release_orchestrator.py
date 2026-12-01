@@ -4,6 +4,7 @@ Real backend orchestration. No fake success: external checks report blockers/err
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -216,6 +217,13 @@ async def import_to_shopware(runtime: Any, *, limit: int = DEFAULT_IMPORT_LIMIT,
     if wanted:
         approved = [s for s in approved if str(s.get("sku") or "").strip() in wanted]
     results=[]; errors=[]
+    sync_delay = 0.25
+    try:
+        sync_delay = max(0.0, float(os.getenv("SHOPWARE_SYNC_DELAY_MS", "250") or 250) / 1000.0)
+    except (TypeError, ValueError):
+        sync_delay = 0.25
+    if sync_delay == 0.0 and cm0 is not None:
+        sync_delay = float(getattr(cm0, "sync_delay", 0.25) or 0.25)
     sales_channel_id: str | None = None
     navigation_category_id: str | None = None
     cm0 = next(iter((getattr(runtime,'shopware_connections',{}) or {}).values()), None)
@@ -228,6 +236,8 @@ async def import_to_shopware(runtime: Any, *, limit: int = DEFAULT_IMPORT_LIMIT,
             sales_channel_id = None
             navigation_category_id = None
     for s in approved[:limit]:
+        if sync_delay > 0:
+            await asyncio.sleep(sync_delay)
         sku=str(s.get("sku")); p=await fetch_product(sku)
         if not p: 
             await _set_state(sku,"IMPORT_BLOCKED",actor=actor,message="Missing product",last_error="product_missing")
