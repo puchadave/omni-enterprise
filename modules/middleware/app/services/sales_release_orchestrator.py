@@ -201,6 +201,17 @@ async def import_to_shopware(runtime: Any, *, limit: int = DEFAULT_IMPORT_LIMIT,
     if wanted:
         approved = [s for s in approved if str(s.get("sku") or "").strip() in wanted]
     results=[]; errors=[]
+    sales_channel_id: str | None = None
+    navigation_category_id: str | None = None
+    cm0 = next(iter((getattr(runtime,'shopware_connections',{}) or {}).values()), None)
+    if cm0 is not None and hasattr(cm0, "get_storefront_context"):
+        try:
+            _ctx = (await cm0.get_storefront_context()) or {}
+            sales_channel_id = str(_ctx.get("sales_channel_id") or "") or None
+            navigation_category_id = str(_ctx.get("navigation_category_id") or "") or None
+        except Exception:
+            sales_channel_id = None
+            navigation_category_id = None
     for s in approved[:limit]:
         sku=str(s.get("sku")); p=await fetch_product(sku)
         if not p: 
