@@ -527,6 +527,8 @@ class AppRuntime:
         self.omniroute_model_registry: ModelRegistry | None = None
         self.omniroute_routing_engine: IntelligentRoutingEngine | None = None
         self.omniroute_cost_calculator: CostCalculator | None = None
+        # OmniRoute combo provisioning / UI sync status
+        self.omniroute_sync_status: dict[str, Any] = {"status": "idle"}
         # Internal communication & control center
         self.event_bus: EventBus | None = None
         self.control_center: GlobalControlCenter | None = None
@@ -568,6 +570,45 @@ async def configure_omniroute() -> None:
     started = time.monotonic()
     runtime.omniroute_healthy = await runtime.omniroute.check_health()
     runtime.omniroute_latency_ms = int((time.monotonic() - started) * 1000)
+    await sync_omniroute_combos(base_url=base_url, api_key=api_key or "")
+
+
+async def sync_omniroute_combos(*, base_url: str | None = None, api_key: str | None = None) -> dict[str, Any]:
+    """Idempotently provision all OmniRoute combos; never raises (UI/startup safe)."""
+    try:
+        from services.omniroute_provisioner import provision_omniroute_combos
+        config_path = await get_setting("omniroute_combo_config_path") or None
+        url = base_url
+        key = api_key
+        if url is None:
+            url = await get_setting("omniroute_url") or await get_setting("omni_route_base_url")
+        if key is None:
+            key = await get_setting("omniroute_api_key") or await get_setting("omni_route_api_key") or ""
+        if not url:
+            status = {"status": "not_configured", "combos_total": 0, "error": "OmniRoute-Gateway ist nicht konfiguriert."}
+            runtime.omniroute_sync_status = status
+            return status
+        summary = await provision_omniroute_combos(
+            omniroute_url=url,
+            api_key=key or "",
+            mgmt_token=os.getenv("OMNIROUTE_MGMT_TOKEN") or key or "",
+            config_path=config_path,
+        )
+        status = summary.to_dict()
+        runtime.omniroute_sync_status = status
+        await write_log("INFO", "omniroute_combo_sync", "OmniRoute combos synchronized.", {
+            "status": status.get("status"),
+            "combos_total": status.get("combos_total"),
+            "combos_created": status.get("combos_created"),
+            "combos_updated": status.get("combos_updated"),
+            "combos_failed": status.get("combos_failed"),
+        })
+        return status
+    except Exception as exc:
+        logger.exception("OmniRoute combo sync failed")
+        status = {"status": "error", "combos_total": 0, "error": str(exc)[:300]}
+        runtime.omniroute_sync_status = status
+        return status
 
 
 async def _handle_fulfillment_job(job: dict[str, Any]) -> None:
@@ -1308,6 +1349,8 @@ async def save_setting(payload: SettingsUpdate) -> dict[str, str]:
     await set_setting(payload.key, payload.value, is_secret=is_secret_key(payload.key))
     if payload.key in {"omniroute_url", "omniroute_api_key", "omni_route_base_url", "omni_route_api_key"}:
         await configure_omniroute()
+    elif payload.key == "omniroute_combo_config_path" and runtime.omniroute is not None:
+        await sync_omniroute_combos()
     await write_log("INFO", "setting_updated", f"Configuration updated: {payload.key}")
     return {"status": "success", "message": "Setting saved."}
 
@@ -3522,17 +3565,47 @@ async def omniroute_calculate_cost(
         "total_cost_usd": total_cost,
     }
 
+@app.post("/api/omniroute/sync-combos")
+async def omniroute_sync_combos():
+    """Idempotently provision all combos from omnicore-auto-combos.json (Aktualisieren)."""
+    return await sync_omniroute_combos()
+
+
+@app.get("/api/omniroute/combos/status")
+async def omniroute_combos_status():
+    """Return last combo-sync status + configured combo names."""
+    names: list[str] = []
+    try:
+        from services.omniroute_provisioner import load_combo_config
+        cfg_path = await get_setting("omniroute_combo_config_path") or None
+        cfg = load_combo_config(cfg_path)
+        names = [c["name"] for c in cfg["combos"]]
+    except Exception as exc:
+        logger.warning("Combo-Config konnte nicht geladen werden: %s", exc)
+    return {
+        "status": runtime.omniroute_sync_status.get("status", "idle"),
+        "configured_combos": names,
+        "sync": runtime.omniroute_sync_status,
+    }
+
+
 @app.get("/api/omniroute/gateway/models")
-async def omniroute_gateway_models():
-    """Fetch available models from the configured OmniRoute gateway."""
+async def omniroute_gateway_models(sync: bool = True):
+    """Fetch available models from the configured OmniRoute gateway.
+
+    The „Aktualisieren“ action also re-runs idempotent combo provisioning.
+    """
     if runtime.omniroute is None:
         return {"status": "not_configured", "configured": False, "models": [], "error": "OmniRoute-Gateway ist nicht konfiguriert."}
+    sync_status = None
+    if sync:
+        sync_status = await sync_omniroute_combos()
     try:
         models = await runtime.omniroute.list_models()
-        return {"status": "ok", "configured": True, "models": models}
+        return {"status": "ok", "configured": True, "models": models, "combo_sync": sync_status or runtime.omniroute_sync_status}
     except Exception as exc:
         logger.warning("Failed to fetch OmniRoute gateway models: %s", exc)
-        return {"status": "error", "configured": True, "models": [], "error": f"Modellliste konnte nicht geladen werden: {exc}"}
+        return {"status": "error", "configured": True, "models": [], "error": f"Modellliste konnte nicht geladen werden: {exc}", "combo_sync": sync_status}
 
 
 @app.get("/api/omniroute/stats")

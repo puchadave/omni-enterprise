@@ -64,7 +64,9 @@
                           <span x-show="gatewayModelsState==='ok'" x-text="(gatewayModels.length>0 ? gatewayModels.length+' Modell(e) vom Gateway geladen. ' : 'Keine zusätzlichen Modelle gemeldet. ') + 'Empfohlen: auto/smart & omnicore-Combos – oder Modell wählen/manuell eintragen.'"></span>
                           <span x-show="gatewayModelsState==='not_configured'">Gateway nicht konfiguriert – Adresse/Key speichern, dann Modelle laden.</span>
                           <span x-show="gatewayModelsState==='error'" class="text-amber-400" x-text="'Modelle nicht ladbar: '+(gatewayModelsMsg||'unbekannt')"></span>
-                          <button type="button" @click="loadGatewayModels()" class="text-indigo-400 hover:text-indigo-300 underline-offset-2 hover:underline" :disabled="gatewayModelsState==='loading'">Aktualisieren</button>
+                           <button type="button" @click="loadGatewayModels()" class="text-indigo-400 hover:text-indigo-300 underline-offset-2 hover:underline" :disabled="gatewayModelsState==='loading'">Aktualisieren</button>
+                           <button type="button" @click="syncCombos()" class="text-indigo-400 hover:text-indigo-300 underline-offset-2 hover:underline" :disabled="comboSyncState==='loading'">Combos synchronisieren</button>
+                           <span x-show="comboSync" class="text-[11px]" :class="comboSyncStatus==='ok'||comboSyncStatus==='partial'?'text-green-400':'text-amber-400'" x-text="comboSync"></span>
                         </div>
                       </div>
                     </template>
@@ -116,6 +118,7 @@
 function settingsPage(){return{
   settings:{}, integrations:{}, form:{}, revealed:{}, q:'', rawKey:'', rawVal:'',
   gatewayModels:[], gatewayModelsState:'idle', gatewayModelsMsg:'',
+  comboSyncState:'idle', comboSync:'', comboSyncStatus:'idle', configuredCombos:[],
   saving:false, error:'', banner:'', bannerErr:false,
   groups:[
     {id:'core', title:'KI & Modell-Gateway (OmniRoute)', help:'Schnellstart: nur Gateway-Adresse auswählen/eintragen und API-Key speichern – alle Modell-/Auto-Kombo-Konfigurationen (auto/smart, omnicore-* inkl. Fotoshooting-Identitäten) sind bereits vorkonfiguriert. Alternativ kann der KI-Copilot die Verbindung über die Agenten-Funktion einrichten (mit Bestätigung).', fields:[
@@ -172,8 +175,8 @@ function settingsPage(){return{
     ]},
   ],
   normStatus(v){return typeof v==='string'?v:(v&&(v.status||v.state))||'unknown';},
-  async init(){await this.load(); this.loadGatewayModels();},
-  async load(){this.error=''; try{const [s,i]=await Promise.all([apiFetch('/api/settings'), apiFetch('/api/integrations/status')]); this.settings=s||{}; this.integrations=i||{}; this.seedForm();}catch(e){this.error=e.message;}},
+  async init(){await this.load();},
+  async load(){this.error=''; try{const [s,i]=await Promise.all([apiFetch('/api/settings'), apiFetch('/api/integrations/status')]); this.settings=s||{}; this.integrations=i||{}; this.seedForm();}catch(e){this.error=e.message;} this.loadComboStatus(); this.loadGatewayModels();},
   mLabel(m){ if(!m) return ''; const id=m.id||m.model||m.name||''; const name=m.name && m.name!==id ? m.name : ''; const owner=m.owned_by||m.provider||''; return name ? `${id} — ${name}` : (owner ? `${id} (${owner})` : id); },
   gatewayModelOptions(){ const suggested=[
       {id:'auto', name:'Auto (automatische Modellauswahl, empfohlen)'},
@@ -183,7 +186,10 @@ function settingsPage(){return{
     for(const m of (this.gatewayModels||[])){ const id=(m&& (m.id||m.model||m.name))||''; if(!id||seen.has(id)) continue; seen.add(id); out.push(m); }
     return out;
   },
-  async loadGatewayModels(){ this.gatewayModelsState='loading'; this.gatewayModelsMsg=''; try{ const r=await apiFetch('/api/omniroute/gateway/models'); this.gatewayModels=Array.isArray(r.models)?r.models:[]; this.gatewayModelsState=r.status||'ok'; this.gatewayModelsMsg=r.error||''; }catch(e){ this.gatewayModelsState='error'; this.gatewayModelsMsg=e.message||'Fehler'; this.gatewayModels=[]; } },
+  async loadGatewayModels(){ this.gatewayModelsState='loading'; this.gatewayModelsMsg=''; try{ const r=await apiFetch('/api/omniroute/gateway/models'); this.gatewayModels=Array.isArray(r.models)?r.models:[]; this.gatewayModelsState=r.status||'ok'; this.gatewayModelsMsg=r.error||''; this.applyComboSync(r.combo_sync); }catch(e){ this.gatewayModelsState='error'; this.gatewayModelsMsg=e.message||'Fehler'; this.gatewayModels=[]; } },
+  applyComboSync(s){ if(!s) return; this.comboSyncStatus=s.status||'idle'; const tot=s.combos_total||0; const ok=(s.combos_created||0)+(s.combos_updated||0)+(s.combos_unchanged||0); this.comboSync='Combos: '+ok+'/'+tot+' synchronisiert ('+this.comboSyncStatus+')'+(s.combos_failed?(' · '+s.combos_failed+' Fehler'):''); },
+  async syncCombos(){ this.comboSyncState='loading'; try{ const r=await apiFetch('/api/omniroute/sync-combos',{method:'POST'}); this.applyComboSync(r); this.comboSyncState=r.status||'ok'; await this.loadGatewayModels(); }catch(e){ this.comboSyncState='error'; this.comboSyncStatus='error'; this.comboSync='Synchronisierung fehlgeschlagen: '+(e.message||'Fehler'); } },
+  async loadComboStatus(){ try{ const r=await apiFetch('/api/omniroute/combos/status'); this.configuredCombos=r.configured_combos||[]; this.applyComboSync(r.sync); }catch(e){} },
   defaults(){
     const d={omniroute_agent_model:'omnicore-copilot',default_llm_model:'auto/smart',default_image_model:'auto/vision',ai_model_copilot:'omnicore-copilot',ai_model_chat:'auto/smart',ai_model_coding:'auto/coding',ai_model_content_bulk:'omnicore-content-bulk',ai_model_content_quality:'omnicore-content-quality',ai_model_seo:'auto/cheap',ai_model_translation:'auto/cheap',ai_model_classification:'auto/fast',ai_model_trend:'omnicore-trend-analysis',ai_model_longcontext:'omnicore-longcontext',ai_model_vision:'auto/vision',ai_model_image:'auto/vision',ai_model_photoshoot:'omnicore-photoshoot',ai_model_photoshoot_identity:'omnicore-photoshoot-identity',ai_model_reliable:'omnicore-critical-fusion',ai_model_budget:'omnicore-subscription-thrifty',ai_model_cache:'omnicore-cache-optimized',ai_fallback_chain:'["auto/smart","auto","auto/cheap"]',ai_default_strategy:'lkgp',omniroute_combo_config_path:'config/omniroute/omnicore-auto-combos.json'};
     return d;

@@ -1,203 +1,374 @@
 {
   "meta": {
     "name": "OMNI-CORE OmniRoute Auto-Kombo Konfiguration",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "generated_for": "omni-core-middleware",
+    "production_path": "/app/config/omniroute/omnicore-auto-combos.json",
+    "schema": "omnicore-combos/v2",
     "notes": [
-      "Kombos nutzen OmniRoute auto/* (Zero-Config, selbstlernend/adaptiv wo unterstützt) und persistente Fallback-Ketten.",
-      "Tatsächliche Verfügbarkeit von Modellen/Providern/Strategien hängt von der OmniRoute-Instanz & angebundenen Providern ab (keine erfundenen Modelle).",
-      "Verwaltungs-API (/api/combos, /api/config) erfordert Management-Token; Import je nach OmniRoute-Version anpassen."
-    ]
+      "Alle 9 Einsatzprofile + globale Fallback-Aliases. Keine Secrets in dieser Datei; Auth nur via Umgebungsvariablen/Settings (OMNIROUTE_API_KEY / OMNIROUTE_MGMT_TOKEN).",
+      "Tatsächliche Verfügbarkeit von Modellen/Providern hängt von der OmniRoute-Instanz ab. Der Provisioner (services.omniroute_provisioner) filtert 'prefer'/'targets' zur Laufzeit auf tatsächlich verfügbare Provider-Modelle (GET /v1/models + GET /api/providers) und baut eine Prioritäts-Kaskade.",
+      "Keine erfundenen Modelle: 'prefer' ist eine geordnete Präferenzliste; nicht verfügbare Einträge werden verworfen. Fallbacks ('auto/smart','auto','auto/cheap' + 'reliable_provider_models') hängen der Provisioner an.",
+      "Routing-Strategien werden auf von OmniRoute unterstützte Werte normalisiert (siehe STRATEGY_ALIASES im Provisioner)."
+    ],
+    "valid_strategies": ["priority", "round-robin", "auto", "cost-optimized", "lkgp", "fusion", "pipeline", "headroom", "context-optimized", "cache-optimized", "random", "weighted"],
+    "global_fallback_aliases": ["auto/smart", "auto", "auto/cheap"],
+    "fallback_chain": ["auto/smart", "auto", "auto/cheap"],
+    "reliable_provider_models": ["kilocode/openrouter/free", "copilot-web/copilot-pro"],
+    "routing_defaults": { "on_error": "next", "on_exhausted": "next", "fallback_strategy": "priority", "explorationRate": 0.05 }
   },
   "task_model_mapping": {
-    "copilot_agent": "omnicore-copilot",
+    "copilot_agent": "omni-admin-agent",
     "chat_general": "auto/smart",
-    "reasoning_complex": "auto/smart",
-    "coding_rules": "auto/coding",
-    "content_bulk": "omnicore-content-bulk",
-    "seo_text": "auto/cheap",
-    "product_description": "omnicore-content-quality",
+    "reasoning_complex": "omni-admin-agent",
+    "tool_calling": "omni-admin-agent",
+    "workflow_orchestration": "omni-admin-agent",
+    "coding_rules": "autocoding",
+    "code_repair_mapping": "autocoding",
+    "json_schema_transform": "autocoding",
+    "mapping_repair": "autocoding",
+    "content_bulk": "omnicore-subscription-thrifty",
+    "seo_text": "omni-content-seo",
+    "product_description": "omni-content-seo",
+    "product_description_de_clubwear": "omni-content-seo",
+    "seo_title_max_56": "omni-content-seo",
+    "seo_description_max_155": "omni-content-seo",
+    "anti_hallucination": "omni-content-seo",
     "translation": "auto/cheap",
     "classification_extraction": "auto/fast",
-    "trend_analysis": "auto/smart",
-    "catalog_analysis_long_context": "omnicore-longcontext",
-    "vision_image_analysis": "auto/vision",
-    "image_generation": "auto/vision",
-    "photoshoot_product": "omnicore-photoshoot",
+    "clubwear_style_scoring": "auto/fast",
+    "excluded_eveningwear": "auto/fast",
+    "attribute_extraction": "auto/fast",
+    "fast_classification": "auto/fast",
+    "trend_analysis": "omnicore-trend-analysis",
+    "market_analysis": "omnicore-trend-analysis",
+    "best_sales_analysis": "omnicore-trend-analysis",
+    "bundle_potential": "omnicore-trend-analysis",
+    "catalog_analysis_long_context": "omnicore-trend-analysis",
+    "vision_image_analysis": "omni-vision-photo",
+    "image_generation": "omni-vision-photo",
+    "vision_alt_text": "omni-vision-photo",
+    "photoshoot_product": "omni-vision-photo",
+    "fotoshooting": "omni-vision-photo",
     "photoshoot_with_model_identity": "omnicore-photoshoot-identity",
+    "identity_consistent_product_presentation": "omnicore-photoshoot-identity",
     "critical_reliable": "omnicore-critical-fusion",
+    "price_validation": "omnicore-critical-fusion",
+    "pangv_validation": "omnicore-critical-fusion",
+    "go_live_validation": "omnicore-critical-fusion",
+    "high_reliability": "omnicore-critical-fusion",
     "budget_subscription_first": "omnicore-subscription-thrifty",
+    "cost_efficient_batch": "omnicore-subscription-thrifty",
+    "subscription_first": "omnicore-subscription-thrifty",
     "realtime_fast": "auto/fast",
-    "offline_quota": "auto/offline"
+    "global_fallback": "auto/smart",
+    "fallback_smart": "auto/smart",
+    "fallback_default": "auto",
+    "fallback_cheap": "auto/cheap"
   },
   "combos": [
     {
-      "name": "omnicore-copilot",
-      "description": "KI-Copilot/Agent: beste Qualität, selbstlernend (smart) mit robuster Fallback-Kette.",
+      "name": "omni-admin-agent",
+      "profile": 1,
+      "description": "Logik/AI-Agent: Tool-Calling & Workflow-Orchestrierung, hohe Reasoning-Qualität mit robuster Fallback-Kette.",
       "strategy": "lkgp",
       "fallback_strategy": "priority",
-      "targets": [
-        { "model": "auto/smart", "priority": 1 },
-        { "model": "auto", "priority": 2 },
-        { "model": "auto/cheap", "priority": 3 }
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "anthropic/claude-opus-4.6",
+        "anthropic/claude-sonnet-4.6",
+        "kr/claude-sonnet-4.5",
+        "gemini/gemini-2.5-pro",
+        "openrouter/openai/gpt-4o-mini",
+        "zenmux/openai/gpt-4o-mini"
       ],
-      "config": { "routerStrategy": "lkgp", "explorationRate": 0.1, "on_exhausted": "next", "on_error": "next" },
-      "use_cases": ["copilot", "agent", "tool_planning", "admin_chat"]
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "lkgp",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "explorationRate": 0.05,
+        "capability": "tool_calling",
+        "quality_bias": true
+      },
+      "use_cases": ["copilot", "agent", "tool_calling", "workflow_orchestration", "admin_chat", "reasoning_complex"]
     },
     {
-      "name": "omnicore-content-bulk",
-      "description": "Massen-Content/SEO/Produkttexte: kostenoptimiert mit Quota/Headroom-Auswahl und Fallback.",
-      "strategy": "cost-optimized",
+      "name": "omni-content-seo",
+      "profile": 2,
+      "description": "Texte/SEO Qualität & Standard: deutsche E-Commerce- & Clubwear-Produkttexte, SEO-Limits <=56/<=155 Zeichen, Anti-Halluzination.",
+      "strategy": "priority",
       "fallback_strategy": "priority",
-      "targets": [
-        { "model": "auto/cheap", "priority": 1 },
-        { "model": "auto/thrifty", "priority": 2 },
-        { "model": "auto", "priority": 3 }
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "anthropic/claude-sonnet-4.6",
+        "anthropic/claude-haiku-4.5",
+        "gemini/gemini-2.5-pro",
+        "kr/claude-sonnet-4.5",
+        "openrouter/openai/gpt-4o-mini"
       ],
-      "config": { "routerStrategy": "cost", "prefer_low_cost": true, "on_exhausted": "next", "on_error": "next" },
-      "use_cases": ["seo", "bulk_product_texts", "meta_descriptions", "translations_bulk"]
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "priority",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "language": "de",
+        "domain": "e-commerce-clubwear",
+        "seo_title_max_chars": 56,
+        "seo_description_max_chars": 155,
+        "anti_hallucination": true,
+        "no_invented_attributes": true,
+        "product_fidelity": true,
+        "prompt_hint": "Schreibe deutsche, faktentreue Produkttexte für Clubwear. SEO-Title <=56 Zeichen, Meta-Description <=155 Zeichen. Keine erfundenen Eigenschaften/Preise."
+      },
+      "use_cases": ["seo", "product_description", "marketing_copy", "german_ecommerce", "clubwear", "meta_title", "meta_description"]
     },
     {
-      "name": "omnicore-content-quality",
-      "description": "Qualitativ hochwertige Produkt-/Marketingtexte: smart/auto, bei Bedarf günstigere Stufe.",
-      "strategy": "auto",
-      "targets": [
-        { "model": "auto/smart", "priority": 1 },
-        { "model": "auto", "priority": 2 },
-        { "model": "auto/cheap", "priority": 3 }
-      ],
-      "config": { "routerStrategy": "rules", "quality_bias": true },
-      "use_cases": ["premium_descriptions", "marketing_copy", "shopware_texts"]
-    },
-    {
-      "name": "omnicore-fast-classify",
-      "description": "Schnelle Klassifikation, Extraktion, Tagging, kurze Antworten.",
-      "strategy": "auto",
-      "targets": [
-        { "model": "auto/fast", "priority": 1 },
-        { "model": "auto", "priority": 2 }
-      ],
-      "config": { "routerStrategy": "latency", "max_latency_preference": true },
-      "use_cases": ["classification", "attribute_extraction", "tagging", "short_replies"]
-    },
-    {
-      "name": "omnicore-coding",
-      "description": "Code-, Regel- und Strukturaufgaben (Mapping/Logik/Transformationen).",
-      "strategy": "auto",
-      "targets": [
-        { "model": "auto/coding", "priority": 1 },
-        { "model": "auto/smart", "priority": 2 },
-        { "model": "auto", "priority": 3 }
-      ],
-      "config": { "routerStrategy": "rules", "task_fit": "coding" },
-      "use_cases": ["code_help", "mapping_logic", "data_transforms", "rule_generation"]
-    },
-    {
-      "name": "omnicore-longcontext",
-      "description": "Große Katalog-/Kontextanalysen: kontextoptimierte Auswahl mit Fallback.",
-      "strategy": "context-optimized",
-      "targets": [
-        { "model": "auto", "priority": 1 },
-        { "model": "auto/smart", "priority": 2 }
-      ],
-      "config": { "routerStrategy": "sla-aware", "prefer_large_context": true },
-      "use_cases": ["catalog_analysis", "large_reports", "long_documents"]
-    },
-    {
-      "name": "omnicore-vision",
-      "description": "Vision/Bildverständnis & Analyse (Produktbilder, QC-Prüfung).",
-      "strategy": "auto",
-      "targets": [
-        { "model": "auto/vision", "priority": 1 },
-        { "model": "auto/multimodal", "priority": 2 },
-        { "model": "auto", "priority": 3 }
-      ],
-      "config": { "routerStrategy": "rules", "capability": "vision" },
-      "use_cases": ["image_analysis", "product_fidelity_qc", "vision_tasks"]
-    },
-    {
-      "name": "omnicore-photoshoot",
-      "description": "KI-Produktbilder/Fotoshooting: vision/image-fähige Modelle, Qualität vor Kosten.",
+      "name": "autocoding",
+      "profile": 3,
+      "description": "Code/Repair Mapping: strukturierte JSON-/Schema-Transformationen & Mapping-Reparaturen.",
       "strategy": "priority",
-      "targets": [
-        { "model": "auto/vision", "priority": 1 },
-        { "model": "auto/smart", "priority": 2 },
-        { "model": "auto", "priority": 3 }
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "kr/qwen3-coder-next",
+        "codestral/codestral-latest",
+        "anthropic/claude-sonnet-4.6",
+        "gemini/gemini-2.5-pro",
+        "openrouter/openai/gpt-4o-mini"
       ],
-      "config": { "routerStrategy": "rules", "capability": "image_generation_or_vision", "notes": "Konkretes Bildmodell zusätzlich in Middleware einstellen (ai_model_photoshoot/image)." },
-      "use_cases": ["product_photography", "image_generation", "creative_shoots"]
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "priority",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "task_fit": "coding",
+        "output": "strict_json",
+        "json_schema_enforced": true,
+        "repair_mapping": true
+      },
+      "use_cases": ["code_help", "json_schema_transform", "mapping_logic", "data_transforms", "mapping_repair", "rule_generation"]
     },
     {
-      "name": "omnicore-photoshoot-identity",
-      "description": "Fotoshooting mit Modell-Identitäten (Luna/Raven/Nyx etc.): Pipeline-geeignet, identitätstreue Prompts, Qualitätsfokus.",
-      "strategy": "pipeline",
-      "targets": [
-        { "step": "identity_prompt_compose", "model": "auto/smart", "description": "Identitäts- & Szene-Prompt aus Profil/Referenzen + Produktdaten bauen" },
-        { "step": "generate", "model": "auto/vision", "description": "Bildgenerierung mit Referenz/Identität (sofern Provider unterstützt)" },
-        { "step": "qc_describe", "model": "auto/vision", "description": "QC/Beschreibung & Konsistenzhinweise (keine erfundenen Scores ohne Scorer)" }
-      ],
-      "config": { "preserve_product_fidelity": true, "use_model_profiles": true, "fallback_model": "auto/smart" },
-      "use_cases": ["photoshoot_with_luna_raven_nyx", "identity_consistent_creatives", "product_model_photography"]
-    },
-    {
-      "name": "omnicore-critical-fusion",
-      "description": "Kritische/zuverlässige Ausgaben: Fusion/Panel + Fallback (falls Fusion nicht verfügbar).",
-      "strategy": "fusion",
-      "targets": [
-        { "model": "auto/smart", "role": "candidate" },
-        { "model": "auto", "role": "candidate" },
-        { "model": "auto/cheap", "role": "candidate" }
-      ],
-      "config": { "fallback_strategy": "lkgp", "routerStrategy": "sla-aware", "judge_model": "auto/smart" },
-      "use_cases": ["critical_answers", "high_reliability", "important_decisions"]
-    },
-    {
-      "name": "omnicore-subscription-thrifty",
-      "description": "Erst Abo/Plan-Quota, dann schrittweise günstig (Budget-schonend).",
+      "name": "auto/fast",
+      "profile": 4,
+      "description": "Klassifikation/Extraktion schnell: Clubwear-Style-Scoring, Abendkleider-Ausschluss, Attribut-Extraktion, niedrige Latenz.",
       "strategy": "priority",
-      "targets": [
-        { "model": "auto/subscription", "priority": 1 },
-        { "model": "auto/thrifty", "priority": 2 },
-        { "model": "auto/cheap", "priority": 3 },
-        { "model": "auto", "priority": 4 }
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "kr/claude-haiku-4.5",
+        "anthropic/claude-haiku-4.5",
+        "gemini/gemini-2.5-flash",
+        "openrouter/openai/gpt-4o-mini"
       ],
-      "config": { "routerStrategy": "cost", "respect_subscription_quota": true },
-      "use_cases": ["budget_sensitive", "subscription_first", "background_jobs"]
-    },
-    {
-      "name": "omnicore-offline-resilient",
-      "description": "Maximale Verfügbarkeit bei knapper Quota/instabilen Providern.",
-      "strategy": "headroom",
-      "targets": [
-        { "model": "auto/offline", "priority": 1 },
-        { "model": "auto", "priority": 2 },
-        { "model": "auto/cheap", "priority": 3 }
-      ],
-      "config": { "routerStrategy": "rules", "prefer_headroom": true },
-      "use_cases": ["quota_pressure", "resilience", "batch_when_limited"]
-    },
-    {
-      "name": "omnicore-cache-optimized",
-      "description": "Wiederholte/ähnliche Prompts: Cache-Affinität maximieren.",
-      "strategy": "cache-optimized",
-      "targets": [
-        { "model": "auto", "priority": 1 },
-        { "model": "auto/smart", "priority": 2 }
-      ],
-      "config": { "routerStrategy": "rules", "cache_affinity": true },
-      "use_cases": ["repeated_prompts", "template_generation", "cost_speed_cache"]
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "priority",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "max_latency_preference": true,
+        "domain": "clubwear",
+        "clubwear_style_scoring": true,
+        "exclude_eveningwear": true,
+        "attribute_extraction": true,
+        "output": "strict_json"
+      },
+      "use_cases": ["classification", "attribute_extraction", "tagging", "clubwear_style_scoring", "excluded_eveningwear", "short_replies"]
     },
     {
       "name": "omnicore-trend-analysis",
-      "description": "Trend-/Marktanalyse: smart/quality mit strukturierter Ausgabe.",
+      "profile": 5,
+      "description": "Trend-/Marktanalyse: Best-Sales- & Bundle-Potenzialanalyse, strukturierte Ausgabe.",
       "strategy": "lkgp",
-      "targets": [
-        { "model": "auto/smart", "priority": 1 },
-        { "model": "auto", "priority": 2 },
-        { "model": "auto/fast", "priority": 3 }
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "anthropic/claude-opus-4.6",
+        "anthropic/claude-sonnet-4.6",
+        "gemini/gemini-2.5-pro",
+        "kr/claude-sonnet-4.5",
+        "openrouter/openai/gpt-4o-mini"
       ],
-      "config": { "routerStrategy": "score", "explorationRate": 0.05 },
-      "use_cases": ["trend_analysis", "market_insights", "bundle_suggestions"]
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "lkgp",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "output": "structured_json",
+        "best_sales_analysis": true,
+        "bundle_potential": true,
+        "market_insights": true
+      },
+      "use_cases": ["trend_analysis", "market_insights", "best_sales", "bundle_suggestions", "bundle_potential"]
+    },
+    {
+      "name": "omni-vision-photo",
+      "profile": 6,
+      "description": "Fotoshooting / Bildgenerierung & Vision-Alt-Texte (Produktbilder, QC, barrierefreie Alt-Texte).",
+      "strategy": "priority",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "gemini/gemini-2.5-flash-image",
+        "gemini/gemini-3-pro-image",
+        "gemini/gemini-3-pro-image-preview",
+        "adobe-firefly/nano-banana-pro",
+        "openrouter/google/gemini-3-pro-image-preview",
+        "anthropic/claude-sonnet-4.6",
+        "gemini/gemini-2.5-flash"
+      ],
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "priority",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "capability": "vision_and_image_generation",
+        "vision_alt_text": true,
+        "alt_text_language": "de",
+        "product_fidelity_qc": true
+      },
+      "use_cases": ["image_generation", "fotoshooting", "product_photography", "vision", "vision_alt_text", "image_analysis", "qc"]
+    },
+    {
+      "name": "omnicore-photoshoot-identity",
+      "profile": 7,
+      "description": "Fotoshooting mit Modell-Identität / konsistente Produktdarstellung (Pipeline: Prompt-Komposition -> Generierung -> QC).",
+      "strategy": "pipeline",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "gemini/gemini-3-pro-image",
+        "gemini/gemini-2.5-flash-image",
+        "adobe-firefly/nano-banana-pro",
+        "openrouter/google/gemini-3-pro-image-preview",
+        "anthropic/claude-sonnet-4.6"
+      ],
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "pipeline",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "preserve_product_fidelity": true,
+        "use_model_profiles": true,
+        "identity_consistent": true,
+        "fallback_model": "auto/smart",
+        "steps": ["identity_prompt_compose", "generate", "qc_describe"]
+      },
+      "use_cases": ["photoshoot_with_model_identity", "identity_consistent_creatives", "product_model_photography", "consistent_product_presentation"]
+    },
+    {
+      "name": "omnicore-critical-fusion",
+      "profile": 8,
+      "description": "Kritisch/Hohe Zuverlässigkeit: Preis-/PAngV-/Go-Live-Validierung mit Multi-Model-Absicherung (Fusion + Fallback).",
+      "strategy": "fusion",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "anthropic/claude-opus-4.6",
+        "anthropic/claude-sonnet-4.6",
+        "gemini/gemini-2.5-pro",
+        "kr/claude-sonnet-4.5",
+        "openrouter/openai/gpt-4o-mini"
+      ],
+      "fallbacks": ["auto/smart", "auto", "auto/cheap"],
+      "config": {
+        "routerStrategy": "fusion",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "multi_model": true,
+        "judge_model": "auto/smart",
+        "fallback_strategy": "lkgp",
+        "price_validation": true,
+        "pangv_validation": true,
+        "go_live_validation": true,
+        "min_agreement": 2
+      },
+      "use_cases": ["critical_answers", "high_reliability", "price_validation", "pangv", "go_live_validation", "important_decisions"]
+    },
+    {
+      "name": "omnicore-subscription-thrifty",
+      "profile": 9,
+      "description": "Budget/Alle zuerst: kosteneffiziente Batch-Verarbeitung; erst Plan-/Abo-Quota, dann schrittweise günstig.",
+      "strategy": "cost-optimized",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": [
+        "kilocode/openrouter/free",
+        "copilot-web/copilot-pro",
+        "openrouter/openrouter/free",
+        "kr/claude-haiku-4.5",
+        "anthropic/claude-haiku-4.5",
+        "gemini/gemini-2.5-flash",
+        "openrouter/openai/gpt-4o-mini"
+      ],
+      "fallbacks": ["auto/cheap", "auto", "auto/smart"],
+      "config": {
+        "routerStrategy": "cost-optimized",
+        "on_error": "next",
+        "on_exhausted": "next",
+        "prefer_low_cost": true,
+        "respect_subscription_quota": true,
+        "subscription_first": true,
+        "cost_efficient_batch": true,
+        "batch": true
+      },
+      "use_cases": ["budget_sensitive", "subscription_first", "background_jobs", "cost_efficient_batch", "batch_processing"]
+    },
+    {
+      "name": "auto/smart",
+      "alias": true,
+      "kind": "fallback_alias",
+      "description": "Globaler Fallback-Alias: selbstlernend/qualitativ (smart).",
+      "strategy": "lkgp",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": ["kilocode/openrouter/free", "copilot-web/copilot-pro", "anthropic/claude-opus-4.6", "gemini/gemini-2.5-pro", "kr/claude-sonnet-4.5"],
+      "fallbacks": [],
+      "config": { "routerStrategy": "lkgp", "on_error": "next", "on_exhausted": "next" },
+      "use_cases": ["global_fallback", "smart"]
+    },
+    {
+      "name": "auto",
+      "alias": true,
+      "kind": "fallback_alias",
+      "description": "Globaler Fallback-Alias: balanced automatische Modellauswahl.",
+      "strategy": "auto",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": ["kilocode/openrouter/free", "copilot-web/copilot-pro", "anthropic/claude-sonnet-4.6", "gemini/gemini-2.5-flash", "kr/claude-haiku-4.5"],
+      "fallbacks": [],
+      "config": { "routerStrategy": "auto", "on_error": "next", "on_exhausted": "next" },
+      "use_cases": ["global_fallback", "balanced"]
+    },
+    {
+      "name": "auto/cheap",
+      "alias": true,
+      "kind": "fallback_alias",
+      "description": "Globaler Fallback-Alias: kosteneffizient/ günstig.",
+      "strategy": "cost-optimized",
+      "fallback_strategy": "priority",
+      "targets": [],
+      "prefer": ["kilocode/openrouter/free", "openrouter/openrouter/free", "kr/claude-haiku-4.5", "anthropic/claude-haiku-4.5", "gemini/gemini-2.5-flash"],
+      "fallbacks": [],
+      "config": { "routerStrategy": "cost-optimized", "on_error": "next", "on_exhausted": "next", "prefer_low_cost": true },
+      "use_cases": ["global_fallback", "cheap"]
     }
   ]
 }
