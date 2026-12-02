@@ -676,6 +676,147 @@ class ShopwareConnectionManager:
         payload["coverId"] = cover_pm_id or None
         return {"id": pid, "coverId": cover_pm_id or None, "coverMediaId": target_media_id or None, "media_count": len(refreshed_rows)}
 
+    # ── Variant / configurator helpers ────────────────────────────────
+
+    async def _find_or_create_property_group(self, name: str) -> str | None:
+        import uuid
+        clean = str(name or "").strip()
+        if not clean:
+            return None
+        try:
+            resp = await self._request("POST", "/api/search/property-group", json_body={"filter":[{"type":"equals","field":"name","value":clean}], "limit":1}, use_admin_api=True)
+            rows = (resp.json() if hasattr(resp, "json") else {}).get("data") or []
+            if rows and rows[0].get("id"):
+                return str(rows[0]["id"])
+        except Exception:
+            pass
+        gid = str(uuid.uuid4()).replace("-", "")
+        try:
+            await self._request("POST", "/api/property-group", json_body={"id": gid, "name": clean, "displayType": "text", "sortingType": "alphanumeric"}, use_admin_api=True)
+            return gid
+        except Exception:
+            try:
+                resp = await self._request("POST", "/api/search/property-group", json_body={"filter":[{"type":"equals","field":"name","value":clean}], "limit":1}, use_admin_api=True)
+                rows = (resp.json() if hasattr(resp, "json") else {}).get("data") or []
+                if rows and rows[0].get("id"):
+                    return str(rows[0]["id"])
+            except Exception:
+                return None
+        return None
+
+    async def _find_or_create_property_option(self, group_id: str, name: str) -> str | None:
+        import uuid
+        clean = str(name or "").strip()
+        if not group_id or not clean:
+            return None
+        try:
+            resp = await self._request("POST", "/api/search/property-group-option", json_body={"filter":[{"type":"multi","operator":"and","queries":[{"type":"equals","field":"groupId","value":group_id},{"type":"equals","field":"name","value":clean}]}], "limit":1}, use_admin_api=True)
+            rows = (resp.json() if hasattr(resp, "json") else {}).get("data") or []
+            if rows and rows[0].get("id"):
+                return str(rows[0]["id"])
+        except Exception:
+            pass
+        oid = str(uuid.uuid4()).replace("-", "")
+        try:
+            await self._request("POST", "/api/property-group-option", json_body={"id": oid, "groupId": group_id, "name": clean}, use_admin_api=True)
+            return oid
+        except Exception:
+            try:
+                resp = await self._request("POST", "/api/search/property-group-option", json_body={"filter":[{"type":"multi","operator":"and","queries":[{"type":"equals","field":"groupId","value":group_id},{"type":"equals","field":"name","value":clean}]}], "limit":1}, use_admin_api=True)
+                rows = (resp.json() if hasattr(resp, "json") else {}).get("data") or []
+                if rows and rows[0].get("id"):
+                    return str(rows[0]["id"])
+            except Exception:
+                return None
+        return None
+
+    async def find_product_id_by_number(self, product_number: str) -> str | None:
+        pn = str(product_number or "").strip()
+        if not pn:
+            return None
+        try:
+            resp = await self._request("POST", "/api/search/product", json_body={"filter":[{"type":"equals","field":"productNumber","value":pn}], "limit":1, "includes":{"product":["id","productNumber","parentId"]}}, use_admin_api=True)
+            rows = (resp.json() if hasattr(resp, "json") else {}).get("data") or []
+            if rows and rows[0].get("id"):
+                return str(rows[0]["id"])
+        except Exception:
+            return None
+        return None
+
+    async def upsert_grouped_variants(self, *, parent_payload: dict[str, Any], child_payloads: list[dict[str, Any]], option_axes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Create/update a real Shopware parent+variant configurator structure.
+
+        Non-destructive: never deletes existing products; uses upsert by productNumber/id.
+        option_axes: [{name:'Color', values:[{sku:'...', value:'Red', option_id?}]}, ...]
+        """
+        import uuid
+        parent = dict(parent_payload)
+        parent_number = str(parent.get("productNumber") or parent.get("sku") or "").strip()
+        if not parent_number:
+            raise ShopwareAPIError(400, "missing_parent_productNumber")
+        existing_parent = await self.find_product_id_by_number(parent_number)
+        parent_id = str(existing_parent or parent.get("id") or uuid.uuid4()).replace("-", "")
+        parent["id"] = parent_id
+
+        # Resolve configurator option IDs
+        option_id_by_sku: dict[str, list[str]] = {}
+        config_settings: list[dict[str, Any]] = []
+        for axis in option_axes or []:
+            axis_name = str(axis.get("name") or "").strip()
+            group_id = await self._find_or_create_property_group(axis_name)
+            if not group_id:
+                continue
+            seen_opts: list[str] = []
+            for v in axis.get("values") or []:
+                sku = str(v.get("sku") or "").strip()
+                opt_name = str(v.get("value") or "").strip()
+                oid = str(v.get("option_id") or "").strip() or await self._find_or_create_property_option(group_id, opt_name)
+                if not oid:
+                    continue
+                option_id_by_sku.setdefault(sku, []).append(oid)
+                if oid not in seen_opts:
+                    seen_opts.append(oid)
+            if seen_opts:
+                config_settings.append({"optionIds": seen_opts})
+
+        if config_settings:
+            parent["configuratorSettings"] = config_settings
+            # parent should list in storefront; children selectable
+            parent.setdefault("variantListingConfig", {"displayParent": True, "mainVariantId": None, "configuratorGroupConfig": []})
+
+        # Upsert parent first (without children embedded for safer updates)
+        parent_media = parent.pop("media_files", None) or []
+        await self.upsert_product_with_media(parent_id, parent, media_files=parent_media if isinstance(parent_media, list) else [])
+
+        child_results = []
+        for child in child_payloads:
+            cp = dict(child)
+            child_number = str(cp.get("productNumber") or cp.get("sku") or "").strip()
+            if not child_number:
+                continue
+            existing_child = await self.find_product_id_by_number(child_number)
+            child_id = str(existing_child or cp.get("id") or uuid.uuid4()).replace("-", "")
+            cp["id"] = child_id
+            cp["parentId"] = parent_id
+            opts = option_id_by_sku.get(child_number) or cp.get("optionIds") or []
+            if opts:
+                cp["options"] = [{"id": oid} for oid in opts]
+            cp.setdefault("active", True)
+            # children should not create duplicate storefront listings
+            cp.pop("variantListingConfig", None)
+            cm_media = cp.pop("media_files", None) or []
+            res = await self.upsert_product_with_media(child_id, cp, media_files=cm_media if isinstance(cm_media, list) else [])
+            child_results.append({"sku": child_number, "id": child_id, "option_ids": opts, **res})
+
+        # Ensure parent has variant listing config referencing first child if needed
+        if child_results and config_settings:
+            try:
+                await self._request("PATCH", f"/api/product/{parent_id}", json_body={"variantListingConfig": {"displayParent": True, "mainVariantId": child_results[0]["id"]}}, use_admin_api=True)
+            except Exception:
+                pass
+
+        return {"status": "ok", "parent_id": parent_id, "parent_product_number": parent_number, "children": child_results, "configurator_settings_count": len(config_settings)}
+
 
     # Shopware Storefront sales-channel type id.
     STOREFRONT_TYPE_ID = "8a243080f92e4c719546314b577cf82b"

@@ -94,6 +94,7 @@ from database import (
     finance_document_list, finance_transaction_list, finance_settlement_list,
     finance_transaction_get, finance_document_candidates, finance_reconciliation_create,
     finance_reconciliation_list, finance_overview,
+    backfill_variant_groups,
 )
 from services.fulfillment import FulfillmentService
 from services.finance import calculate_contribution_margin, reconcile_payment_to_documents
@@ -1465,20 +1466,15 @@ async def products(
     brand: str | None = Query(default=None, max_length=128),
     has_image: bool | None = Query(default=None),
     in_stock: bool | None = Query(default=None),
+    grouped: bool = Query(default=False),
     include_total: bool = Query(default=False),
 ) -> Any:
-    """Return products with bounded pagination and catalog search/filtering."""
-    has_filters = any([q, status, category, brand, has_image is not None, in_stock is not None])
-    if not has_filters and not include_total:
-        items = await list_products(limit, offset)
-    elif not has_filters:
-        items = await list_products(limit, offset)
-    else:
-        items = await list_products(limit=limit, offset=offset, q=q, status=status, category=category, brand=brand, has_image=has_image, in_stock=in_stock)
+    """Return products with bounded pagination, catalog search/filtering, and optional group dedupe."""
+    items = await list_products(limit=limit, offset=offset, q=q, status=status, category=category, brand=brand, has_image=has_image, in_stock=in_stock, grouped=grouped)
     _decorate_product_view(items)
-    if include_total:
-        total = await count_products(q=q, status=status, category=category, brand=brand, has_image=has_image, in_stock=in_stock)
-        return {"items": items, "total": total, "limit": limit, "offset": offset}
+    if include_total or grouped:
+        total = await count_products(q=q, status=status, category=category, brand=brand, has_image=has_image, in_stock=in_stock, grouped=grouped)
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "grouped": grouped}
     return items
 
 
@@ -1494,6 +1490,14 @@ async def create_product(payload: ProductCreate) -> dict[str, Any]:
     res = await upsert_product_aggregate(data, sync_rules={"mode":"full","preserve_manual_seo": False, "preserve_marketplace_mappings": False})
     await refresh_all_bundle_stocks()
     return {"status": "success", "sku": payload.sku, "result": res}
+
+
+@app.post("/api/products/grouping/backfill")
+async def products_grouping_backfill(limit: int = Query(default=2000, ge=1, le=10000)) -> dict[str, Any]:
+    """Idempotent backfill for variant grouping on existing products."""
+    result = await backfill_variant_groups(limit=limit)
+    await write_log("INFO", "product_grouping_backfill", "Variant grouping backfill executed", result)
+    return result
 
 
 @app.get("/api/products/{sku}")
@@ -2954,7 +2958,7 @@ async def add_shopware_export(payload: ShopwareExportCreate):
         raise HTTPException(status_code=503, detail="Export manager not initialized")
     queue_id = runtime.shopware_export_manager.add_to_queue(
         connection_id=payload.connection_id,
-        product_sku=payload.product_sku,
+        product_sku=payload.product_sku or str((payload.payload.get('parent_payload') or {}).get('productNumber') or payload.payload.get('productNumber') or ''),
         export_mode=payload.export_mode,
         payload=payload.payload,
     )
@@ -3887,6 +3891,14 @@ async def ui_master_dashboard(request: Request):
 @app.get("/ui/products", response_class=HTMLResponse)
 async def ui_products(request: Request):
     return templates.TemplateResponse(request, "products.html", {"request": request})
+
+@app.get("/ui/products/{sku}", response_class=HTMLResponse)
+async def ui_product_detail(request: Request, sku: str):
+    item = await fetch_product(sku)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    _decorate_product_view([item])
+    return templates.TemplateResponse(request, "product_detail.html", {"request": request, "product": item, "sku": sku})
 
 @app.get("/ui/inventory", response_class=HTMLResponse)
 async def ui_inventory(request: Request):

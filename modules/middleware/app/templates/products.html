@@ -36,6 +36,7 @@
     </div>
     <div class="flex flex-wrap gap-3 text-sm items-center">
       <label class="flex items-center gap-2"><input type="checkbox" x-model="inStock" @change="searchNow()" class="rounded"> Nur mit Bestand</label>
+      <label class="flex items-center gap-2"><input type="checkbox" x-model="grouped" @change="searchNow()" class="rounded"> Varianten gruppieren</label>
       <div class="flex items-center gap-2"><span class="text-slate-400">Ansicht:</span>
         <button class="px-2 py-1 rounded" :class="view==='grid'?'bg-slate-700 text-white':'text-slate-400 hover:text-white'" @click="view='grid'">Katalog</button>
         <button class="px-2 py-1 rounded" :class="view==='list'?'bg-slate-700 text-white':'text-slate-400 hover:text-white'" @click="view='list'">Liste</button>
@@ -60,18 +61,26 @@
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4" x-show="items.length>0">
           <template x-for="p in items" :key="p.sku">
             <div class="group border border-slate-800 rounded-xl overflow-hidden bg-slate-900/40 hover:border-slate-600 hover:bg-slate-900/70 transition cursor-pointer flex flex-col" @click="openEdit(p)">
-              <div class="aspect-[4/5] bg-slate-950 relative overflow-hidden">
+              <a :href="'/ui/products/'+encodeURIComponent(p.sku)" class="aspect-[4/5] bg-slate-950 relative overflow-hidden block" @click.stop>
                 <template x-if="imgOf(p)"><img :src="imgOf(p)" loading="lazy" referrerpolicy="no-referrer" class="w-full h-full object-cover group-hover:scale-[1.02] transition" @error="$el.style.display='none'; $el.parentElement.querySelector('[data-ph]') && ($el.parentElement.querySelector('[data-ph]').style.display='flex')"></template>
                 <div data-ph :style="imgOf(p)?'display:none':''" class="w-full h-full flex items-center justify-center text-slate-600 text-4xl">🖼️</div>
                 <div class="absolute top-2 left-2 flex flex-col gap-1">
                   <span class="badge" :class="uiBadgeClass(p.status)" x-text="uiStatusLabel(p.status)"></span>
-                  <span class="badge badge-amber" x-show="(p.variant_count ?? (p.variants||[]).length) > 0" x-text="(p.variant_count ?? (p.variants||[]).length)+' Var.'"></span>
+                  <span class="badge badge-amber" x-show="(p.group_size||1) > 1" x-text="'+'+(Number(p.group_size||1)-1)+' Varianten'"></span>
+                  <span class="badge badge-amber" x-show="(p.group_size||1) <= 1 && (p.variant_count ?? (p.variants||[]).length) > 0" x-text="(p.variant_count ?? (p.variants||[]).length)+' Var.'"></span>
                 </div>
-              </div>
+              </a>
               <div class="p-3 space-y-1 flex-1 flex flex-col">
                 <div class="flex flex-wrap items-center gap-1 mb-0.5"><span class="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 truncate max-w-full" x-show="p.category" x-text="p.category"></span><span class="text-[11px] text-slate-400 truncate" x-show="!p.category">Ohne Kategorie</span><span class="text-[11px] text-slate-500 truncate" x-show="p.brand" x-text="p.brand"></span></div>
                 <div class="font-medium text-sm leading-snug line-clamp-2" x-text="p.ai_title||p.title||'Ohne Titel'"></div>
                 <div class="text-xs text-slate-500 font-mono" x-text="'SKU: '+p.sku"></div>
+                <div class="flex flex-wrap gap-1 mt-1" x-show="(p.group_variants_preview||[]).length>1">
+                  <template x-for="gv in (p.group_variants_preview||[]).slice(0,6)" :key="gv.sku">
+                    <button type="button" class="w-7 h-7 rounded border overflow-hidden bg-slate-800" :class="gv.sku===p.sku?'border-indigo-400':'border-slate-700 hover:border-slate-500'" :title="gv.title||gv.sku" @click.stop="openEdit(Object.assign({},p,gv))">
+                      <img x-show="groupPreviewImg(gv)" :src="groupPreviewImg(gv)" class="w-full h-full object-cover"><span x-show="!groupPreviewImg(gv)" class="text-[9px] text-slate-300 leading-7 block text-center">•</span>
+                    </button>
+                  </template>
+                </div>
                 <div class="mt-auto pt-2 flex items-end justify-between gap-2">
                   <div>
                     <div class="text-sm font-semibold text-emerald-400" x-text="fmtMoney(p.sale_price || p.vk_gross || p.supplier_price || p.purchase_price)"></div>
@@ -131,6 +140,16 @@
         <template x-for="t in tabs" :key="t.id"><button class="px-3 py-2 rounded-t border-b-2" :class="tab===t.id?'border-indigo-400 text-white':'border-transparent text-slate-400 hover:text-slate-200'" @click="tab=t.id" x-text="t.label"></button></template>
       </div>
       <div class="flex-1 overflow-y-auto p-4 space-y-4">
+        <div x-show="(form.group_siblings||[]).length>1" class="border border-slate-800 rounded-lg p-3 bg-slate-900/40">
+          <div class="text-sm font-medium mb-2">Varianten dieser Produktgruppe</div>
+          <div class="flex flex-wrap gap-2">
+            <template x-for="s in (form.group_siblings||[])" :key="s.sku">
+              <button type="button" class="px-2 py-1.5 rounded border text-xs flex items-center gap-2" :class="s.sku===form.sku?'border-indigo-400 bg-indigo-950/40 text-white':'border-slate-700 hover:border-slate-500 text-slate-300'" @click="openEdit(s)">
+                <img x-show="s.main_image_url" :src="s.main_image_url" class="w-6 h-6 object-cover rounded bg-slate-800"><span x-text="s.title||s.sku"></span><span class="text-slate-400" x-text="fmtMoney(s.sale_price||s.retail_price)"></span>
+              </button>
+            </template>
+          </div>
+        </div>
         <div x-show="tab==='general'" class="space-y-3">
           <div class="grid md:grid-cols-3 gap-3">
             <div><label class="label">SKU *</label><input x-model="form.sku" :disabled="formMode==='edit'" class="input font-mono"></div>
@@ -263,7 +282,7 @@
 function productsPage(){
   const empty=()=>({sku:'',external_matterhorn_id:'',parent_sku:'',title:'',brand:'',manufacturer:'',category:'',short_description:'',raw_description:'',seo_title:'',meta_description:'',slug:'',canonical_url:'',supplier_price:0,purchase_price:0,sale_price:0,compare_at_price:0,tax_rate:0,currency:'EUR',stock:0,stock_quantity:0,reserved_quantity:0,available_quantity:0,reorder_level:0,lead_time_days:0,supplier_stock:0,warehouse_location:'',bin_code:'',ean:'',barcode:'',requires_serial_number:false,is_fragile:false,is_hazmat:false,weight_net_kg:0,weight_gross_kg:0,length_cm:0,width_cm:0,height_cm:0,hs_code:'',country_of_origin:'',main_image_url:'',gallery_json:[],videos_json:[],documents_json:[],marketplace_mappings_json:{},variants:[],attributes:[],categories:[],status:'active'});
   return {
-    items:[], total:null, q:'', status:'', category:'', brand:'', onlyImage:false, inStock:false, view:'grid',
+    items:[], total:null, q:'', status:'', category:'', brand:'', onlyImage:false, inStock:false, grouped:false, view:'grid',
     loading:false, error:'', offset:0, pageSize:60,
     drawer:false, saving:false, formMode:'create', form:empty(),
     tab:'general', tabs:[{id:'general',label:'Allgemein & Texte'},{id:'categories',label:'Kategorien & Attribute'},{id:'variants',label:'Varianten & Medien'},{id:'pricing',label:'Preise & Steuern'},{id:'logistics',label:'Lagerlogistik & Zoll'}],
@@ -271,13 +290,14 @@ function productsPage(){
     init(){ this.loadCategories(); this.load(true); },
     async loadCategories(){ try{ const r=await apiFetch('/api/categories?limit=500'); this.categories = Array.isArray(r)?r:(r.items||[]); }catch(_){ this.categories=[]; } },
     imgOf(p){ if(!p) return ''; let u=p.main_image_url; if(!u && Array.isArray(p.gallery_json) && p.gallery_json.length){ const g=p.gallery_json[0]; u=(typeof g==='string')?g:(g&& (g.url||g.src||g.image_url)); } if(!u && Array.isArray(p.media) && p.media.length){ const m=p.media[0]; u=(typeof m==='string')?m:(m&&(m.url||m.image_url||m.src)); } if(u==null) return ''; u=String(u).trim(); if(!u || u.toLowerCase()==='none' || u.toLowerCase()==='null') return ''; return u; },
+    groupPreviewImg(gv){ if(!gv) return ''; const u=gv.main_image_url||''; return (u && u!=='none' && u!=='null')?String(u):''; },
     fmtMoney(v){ if(v==null||v==='') return '—'; const n=Number(v); return isNaN(n)?String(v):n.toFixed(2)+' €'; },
-    buildUrl(reset){ const off = reset?0:this.offset; const params=new URLSearchParams({limit:String(this.pageSize), offset:String(off), include_total:'true'}); if(this.q) params.set('q', this.q); if(this.status) params.set('status', this.status); if(this.category) params.set('category', this.category); if(this.brand) params.set('brand', this.brand); if(this.onlyImage) params.set('has_image','true'); if(this.inStock) params.set('in_stock','true'); return '/api/products?'+params.toString(); },
+    buildUrl(reset){ const off = reset?0:this.offset; const params=new URLSearchParams({limit:String(this.pageSize), offset:String(off), include_total:'true'}); if(this.grouped) params.set('grouped','true'); if(this.q) params.set('q', this.q); if(this.status) params.set('status', this.status); if(this.category) params.set('category', this.category); if(this.brand) params.set('brand', this.brand); if(this.onlyImage) params.set('has_image','true'); if(this.inStock) params.set('in_stock','true'); return '/api/products?'+params.toString(); },
     async load(reset){ this.loading=true; this.error=''; try{ if(reset){ this.offset=0; this.items=[]; } const d=await apiFetch(this.buildUrl(reset)); const arr=Array.isArray(d)?d:(d.items||[]); this.total = (d && !Array.isArray(d) && d.total!=null) ? Number(d.total) : (reset?arr.length:this.total); if(reset) this.items=arr; else this.items=this.items.concat(arr); this.offset = (reset?0:this.offset) + arr.length; }catch(e){ this.error=e.message; if(reset){ this.items=[]; this.total=null; } } this.loading=false; },
     searchNow(){ this.load(true); },
     loadMore(){ if(this.hasMore()) this.load(false); },
     hasMore(){ if(this.total==null) return this.items.length>0 && (this.items.length % this.pageSize===0); return this.items.length < this.total; },
-    resetFilters(){ this.q=''; this.status=''; this.category=''; this.brand=''; this.onlyImage=false; this.inStock=false; this.load(true); },
+    resetFilters(){ this.q=''; this.status=''; this.category=''; this.brand=''; this.onlyImage=false; this.inStock=false; this.grouped=false; this.load(true); },
     emptyHtml(){ if(!this.q && !this.status && !this.category && !this.brand && !this.onlyImage && !this.inStock) return renderEmptyState({icon:'🛍️', title:'Noch keine Produkte im Katalog', text:'Importieren Sie Produkte über den Matterhorn-Import, damit sie hier mit Foto durchsuchbar sind.', ctaLabel:'Import-Assistent', ctaHref:'/ui/matterhorn-import'}); return renderEmptyState({icon:'🔎', title:'Keine passenden Produkte', text:'Suche oder Filter anpassen (Titel, SKU, Marke, Kategorie, EAN, Beschreibung).'}); },
     openCreate(){this.formMode='create'; this.form=empty(); this.tab='general'; this.categoriesText=''; this.mediaText=''; this.mediaExtrasText='{"videos":[],"documents":[]}'; this.drawer=true;},
     async openEdit(p){this.formMode='edit'; this.tab='general'; this.drawer=true; try{ const full=await apiFetch('/api/products/'+encodeURIComponent(p.sku)); this.form=Object.assign(empty(), full); if(!Array.isArray(this.form.variants)) this.form.variants=[]; if(!Array.isArray(this.form.attributes)) this.form.attributes=[]; this.form.variants=this.form.variants.map(v=>Object.assign({},v,{_attrsText: typeof v.attributes_json==='string'?v.attributes_json:JSON.stringify(v.attributes_json||v.attributes||{},null,0)})); const cats=(full.categories||[]).map(c=>c.path||c.name).filter(Boolean); this.categoriesText=cats.join('\n') || (full.category||''); const imgs=[]; if(full.main_image_url) imgs.push(full.main_image_url); (full.gallery_json||[]).forEach(x=>{const u=typeof x==='string'?x:(x&&x.url); if(u && !imgs.includes(u)) imgs.push(u);}); this.mediaText=imgs.join('\n'); this.mediaExtrasText=JSON.stringify({videos: full.videos_json||[], documents: full.documents_json||[]}); }catch(e){ this.form=Object.assign(empty(), p); toast('Details konnten nicht vollständig geladen werden: '+e.message,'warning'); } },

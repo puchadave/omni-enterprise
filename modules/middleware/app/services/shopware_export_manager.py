@@ -451,12 +451,26 @@ class ExportManager:
         return {"status": "skipped", "reason": "no shopware_id"}
 
     async def _export_variant_update(self, item: ExportQueueItem, payload: dict[str, Any]) -> dict[str, Any]:
-        """Export variant updates."""
-        shopware_id = payload.get("shopware_id")
-        variant_data = {"variants": payload.get("variants", [])}
-        if shopware_id:
-            return await self.connection_manager.update_product(shopware_id, variant_data)
-        return {"status": "skipped", "reason": "no shopware_id"}
+        """Export grouped product as real Shopware parent+configurator variants."""
+        parent_payload = payload.get("parent_payload") or payload.get("parent") or {}
+        child_payloads = payload.get("child_payloads") or payload.get("children") or payload.get("variants") or []
+        option_axes = payload.get("option_axes") or []
+        # Backward-compatible fallback: old payload shape {shopware_id, variants:[...]} 
+        if not parent_payload and payload.get("shopware_id") and isinstance(child_payloads, list) and child_payloads and isinstance(child_payloads[0], dict) and "productNumber" not in child_payloads[0]:
+            shopware_id = payload.get("shopware_id")
+            return await self.connection_manager.update_product(shopware_id, {"variants": child_payloads})
+        if hasattr(self.connection_manager, "upsert_grouped_variants"):
+            return await self.connection_manager.upsert_grouped_variants(parent_payload=parent_payload, child_payloads=child_payloads if isinstance(child_payloads, list) else [], option_axes=option_axes if isinstance(option_axes, list) else [])
+        # minimal fallback: upsert children with parentId if provided
+        parent_id = payload.get("shopware_id") or parent_payload.get("id")
+        results = []
+        for child in child_payloads if isinstance(child_payloads, list) else []:
+            cp = dict(child)
+            if parent_id:
+                cp["parentId"] = parent_id
+            res = await self._export_product(item, cp)
+            results.append(res)
+        return {"status": "ok", "parent_id": parent_id, "children": results}
 
     async def _export_full_sync(self, item: ExportQueueItem, payload: dict[str, Any]) -> dict[str, Any]:
         """Full product synchronization."""
@@ -477,7 +491,10 @@ class ExportManager:
         queue_ids = []
         for product_data in products:
             sku = product_data.get("sku", "")
-            # Apply mappings to transform to Shopware format
+            if str(product_data.get("export_mode") or "").lower() == EXPORT_VARIANT_UPDATE or (product_data.get("parent_payload") and product_data.get("child_payloads")):
+                queue_id = self.add_to_queue(connection_id=connection_id, product_sku=sku or str((product_data.get("parent_payload") or {}).get("productNumber") or "group"), export_mode=EXPORT_VARIANT_UPDATE, payload=product_data)
+                queue_ids.append(queue_id)
+                continue
             shopware_payload = self.mapping_engine.apply_mapping(product_data)
             queue_id = self.add_to_queue(
                 connection_id=connection_id,

@@ -620,3 +620,82 @@ def build_shopware_product_payload(
         payload["media"] = [{"mediaId": mid, "position": i} for i, mid in enumerate(media_ids)]
         payload["coverId"] = cover_id or media_ids[0]
     return payload
+
+
+def _infer_option_axes(members: list[dict]) -> list[dict[str, Any]]:
+    """Infer simple configurator axes from product attributes/title/SKU heuristics."""
+    try:
+        from .product_grouping import extract_variant_axes
+    except Exception:
+        extract_variant_axes = lambda p: {}
+    axes_map: dict[str, list[dict[str, str]]] = {}
+    for p in members:
+        sku = str(p.get("sku") or p.get("productNumber") or "")
+        axes = extract_variant_axes(p) if callable(extract_variant_axes) else {}
+        for axis, value in (axes or {}).items():
+            if not axis or not value:
+                continue
+            axes_map.setdefault(axis, [])
+            if not any(v["sku"] == sku for v in axes_map[axis]):
+                axes_map[axis].append({"sku": sku, "value": str(value)})
+    # keep only axes that differentiate at least 2 members
+    out = []
+    for name, values in axes_map.items():
+        distinct = {str(v.get("value") or "").strip().lower() for v in values if str(v.get("value") or "").strip()}
+        if len(values) >= 2 and len(distinct) >= 2:
+            out.append({"name": name.capitalize(), "values": values})
+    return out
+
+
+def build_grouped_shopware_payloads(
+    members: list[dict],
+    *,
+    language_id: str | None = None,
+    sales_channel_id: str | None = None,
+    category_ids: list[str] | None = None,
+    navigation_category_id: str | None = None,
+) -> dict[str, Any]:
+    """Build Shopware parent+child payloads for a variant group.
+
+    Non-destructive: uses existing SKUs as productNumber; does not alter slugs/SEO URLs.
+    Children become real Shopware variants (parentId+options+configuratorSettings).
+    """
+    if not members:
+        return {"parent_payload": {}, "child_payloads": [], "option_axes": []}
+    # representative: in-stock with image, then lowest price, then sku
+    def _score(p: dict) -> tuple:
+        has_img = 1 if str(p.get("main_image_url") or "").strip() else 0
+        stock = int(float(p.get("stock_quantity") or p.get("stock") or 0))
+        price = float(p.get("sale_price") or p.get("retail_price") or 0)
+        return (has_img, 1 if stock > 0 else 0, -price, str(p.get("sku") or ""))
+    rep = sorted(members, key=_score, reverse=True)[0]
+    option_axes = _infer_option_axes(members)
+
+    # Parent payload: representative content, but stable group productNumber if possible
+    parent_base = dict(rep)
+    # Stable non-destructive parent productNumber: never reuse child SKU. Prefer explicit parent_sku only if outside group.
+    child_skus = {str(m.get("sku") or "").strip() for m in members}
+    explicit_parent = str(rep.get("parent_sku") or "").strip()
+    vgk = str(rep.get("variant_group_key") or "").strip()
+    if explicit_parent and explicit_parent not in child_skus:
+        parent_sku = explicit_parent
+    else:
+        parent_sku = f"GRP-{hashlib.sha1(vgk.encode('utf-8')).hexdigest()[:12].upper()}" if vgk else f"GRP-{hashlib.sha1(str(rep.get('sku') or 'PARENT').encode('utf-8')).hexdigest()[:12].upper()}"
+    parent_base["sku"] = parent_sku
+    parent_base["productNumber"] = parent_sku
+    parent_payload = build_shopware_product_payload(parent_base, language_id=language_id, sales_channel_id=sales_channel_id, category_ids=category_ids, navigation_category_id=navigation_category_id)
+    parent_payload["productNumber"] = parent_sku
+    # parent stock can be sum? keep representative/simple; Shopware handles variant stock.
+    parent_payload["stock"] = max(int(float(rep.get("stock_quantity") or rep.get("stock") or 0)), 0)
+
+    child_payloads = []
+    for m in members:
+        child_base = dict(m)
+        child_payload = build_shopware_product_payload(child_base, language_id=language_id, sales_channel_id=sales_channel_id, category_ids=category_ids, navigation_category_id=navigation_category_id)
+        child_payload["productNumber"] = str(m.get("sku") or m.get("productNumber") or "")
+        # ensure no variantListingConfig on children
+        child_payload.pop("variantListingConfig", None)
+        child_payload.pop("configuratorSettings", None)
+        child_payloads.append(child_payload)
+
+    return {"parent_payload": parent_payload, "child_payloads": child_payloads, "option_axes": option_axes}

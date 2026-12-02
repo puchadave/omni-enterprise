@@ -1,89 +1,75 @@
-<!DOCTYPE html>
-<html lang="de" data-theme="dark" class="dark">
-<head>
-    <meta charset="UTF-8"><title>Omni-Core Produkt-Detail</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
-    <div class="max-w-6xl mx-auto">
-        <!-- Product Header -->
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 mb-8 shadow-2xl">
-            <div class="flex items-start">
-                <div class="w-12 h-12 bg-emerald-600 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16l-4-4L4 7m8 4L4 15m8-4h.007m.007-.007 3.293 3.293a4 4 0 014.284 0l.353-.353m11.314 0l-.353.353a4 4 0 01-.284 4.284l-.353-.353m0 0a4.5 4.5 0 10-6.364-6.364l-.353.353m6.364 6.364l-.353-.353a4.5 4.5 0 000 6.364l.353.353"/>
-                    </svg>
-                </div>
-                <div class="ml-4 flex-1">
-                    <h1 class="text-3xl font-bold text-emerald-400">{{ product.title }}</h1>
-                    <p class="text-slate-400 mt-1">SKU: {{ product.sku }}</p>
-                    <p class="text-slate-400 mt-2">Kategorie: {{ product.category }}</p>
-                </div>
-            </div>
-        </div>
-
-        <!-- Price & Stock Info -->
-        <div class="grid grid-cols-2 gap-6 mb-8">
-            <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl">
-                <h4 class="text-slate-400 text-sm">Einkaufspreis</h4>
-                <p class="text-3xl font-bold text-emerald-400">{{ product.supplier_price }} €</p>
-                {% set ek = (product.supplier_price or product.purchase_price or 0)|float %}
-                {% set vk_gross = (product.retail_price or product.sale_price or 0)|float %}
-                {% set tax_rate = (product.tax_rate or product.tax or 19)|float %}
-                {% set vk = vk_gross / (1 + tax_rate/100) if vk_gross > 0 else 0 %}
-                {% set margin_pct = ((vk - ek) / vk * 100) if vk > 0 else 0 %}
-                <p class="text-slate-500 text-sm">Marge: {{ '%.2f'|format(margin_pct) }}% · {{ '%.2f'|format(vk - ek) }} €</p>
-                {% if product.excluded_eveningwear %}
-                <p class="text-red-400 text-sm">Ausgeschlossen: klassische Abend-/Ball-/Brautmode</p>
-                {% elif product.style_score is defined %}
-                <p class="text-slate-500 text-sm">Style-Fit: {{ product.style_score }} / 100{% if product.style_tags %} · {{ product.style_tags | join(', ') }}{% endif %}</p>
-                {% endif %}
-            </div>
-            <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl">
-                <h4 class="text-slate-400 text-sm">Verkaufspreis</h4>
-                <p class="text-3xl font-bold text-emerald-400">{{ product.retail_price or product.sale_price or 0 }} €</p>
-                <p class="text-slate-500 text-sm">VK netto: {{ '%.2f'|format((product.retail_price or product.sale_price or 0) / (1 + ((product.tax_rate or product.tax or 19)|float)/100))) }} € · EK netto: {{ '%.2f'|format(product.supplier_price or product.purchase_price or 0) }} €</p>
-                <p class="text-slate-500 text-sm">Puffer-Bestand: {{ product.buffered_stock }}</p>
-            </div>
-        </div>
-
-        <!-- Optimized Title -->
-        <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl mb-8">
-            <h4 class="text-slate-400 text-sm">KI-optimierter Titel</h4>
-            <p class="text-white break-all">{{ product.optimized_title }}</p>
-        </div>
-
-        <!-- Channel Content Tabs -->
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-6">
-            <h4 class="text-slate-400 text-sm mb-4">Plattformspezifische KI-Inhalte</h4>
-            <div class="overflow-x-auto">
-                <table class="min-w-full text-sm">
-                    <thead class="bg-slate-800 text-slate-400 uppercase text-xs border-b border-slate-700">
-                        <tr>
-                            <th class="p-3">Kanal</th>
-                            <th class="p-3">Optimierter Titel</th>
-                            <th class="p-3">SEO-Keywords</th>
-                            <th class="p-3">Bild-Prompt</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for channel, content in channel_content.items() %}
-                        <tr class="border-b transition-colors hover:bg-slate-800/50">
-                            <td class="p-3 font-medium text-emerald-400">{{ channel }}</td>
-                            <td class="p-3 break-all">{{ content.optimized_title }}</td>
-                            <td class="p-3 text-slate-400 text-xs">{{ content.seo_keywords | join(', ') }}</td>
-                            <td class="p-3 text-slate-400 text-xs break-all">{{ content.image_prompt }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- Back Button -->
-        <div class="mt-8">
-            <a href="/admin/products" class="bg-slate-800 hover:bg-slate-700 text-slate-100 px-4 py-2 rounded-lg font-medium transition">← Zur Artikelliste</a>
-        </div>
+{% extends "base.html" %}
+{% block title %}Produkt {{ product.sku }} – OMNI-CORE{% endblock %}
+{% block content %}
+<div class="max-w-6xl mx-auto space-y-6">
+  <div class="flex items-center justify-between gap-4">
+    <div>
+      <a href="/ui/products" class="text-sm text-slate-400 hover:text-white">← Zur Artikelliste</a>
+      <h1 class="text-2xl font-bold mt-1">{{ product.ai_title or product.title or product.sku }}</h1>
+      <div class="text-sm text-slate-400 font-mono">SKU: {{ product.sku }}{% if product.variant_group_key %} · Gruppe: {{ product.variant_group_key }}{% endif %}</div>
     </div>
-</body>
-</html>
+    <span class="badge {{ 'badge-green' if (product.status or '') in ['active','ready','published','online'] else 'badge-slate' }}">{{ product.status or 'unknown' }}</span>
+  </div>
+
+  {% set siblings = product.group_siblings or [] %}
+  {% if siblings and siblings|length > 1 %}
+  <div class="card p-4">
+    <div class="section-title mb-2">Varianten</div>
+    <div class="flex flex-wrap gap-2">
+      {% for s in siblings %}
+      {% set active = s.sku == product.sku %}
+      <a href="/ui/products/{{ s.sku | urlencode }}" class="flex items-center gap-2 px-2.5 py-2 rounded border text-sm {{ 'border-indigo-400 bg-indigo-950/40 text-white' if active else 'border-slate-700 hover:border-slate-500 text-slate-200' }}">
+        {% if s.main_image_url %}<img src="{{ s.main_image_url }}" alt="" class="w-8 h-8 object-cover rounded bg-slate-800">{% endif %}
+        <span class="font-medium">{{ s.title or s.sku }}</span>
+        <span class="text-slate-400">{{ '%.2f'|format((s.sale_price or s.retail_price or 0)|float) }} €</span>
+        <span class="text-xs {{ 'text-emerald-400' if ((s.stock_quantity or s.stock or 0)|int) > 0 else 'text-amber-400' }}">{{ (s.stock_quantity or s.stock or 0)|int }} Stk.</span>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+    <div class="card p-4">
+      {% set img = product.main_image_url or (product.gallery_json[0].url if product.gallery_json and product.gallery_json[0] is mapping and product.gallery_json[0].url else (product.gallery_json[0] if product.gallery_json and product.gallery_json[0] is string else '')) %}
+      {% if img %}
+      <img src="{{ img }}" alt="{{ product.title or product.sku }}" class="w-full max-h-[520px] object-contain bg-slate-950 rounded border border-slate-800">
+      {% else %}
+      <div class="w-full h-80 flex items-center justify-center text-slate-600 bg-slate-950 rounded border border-slate-800">Kein Bild</div>
+      {% endif %}
+      {% if product.gallery_json and product.gallery_json|length > 1 %}
+      <div class="mt-3 grid grid-cols-5 gap-2">
+        {% for g in product.gallery_json[:10] %}
+        {% set gu = g.url if g is mapping and g.url else (g if g is string else '') %}
+        {% if gu %}<img src="{{ gu }}" class="w-full h-16 object-cover rounded border border-slate-800 bg-slate-950">{% endif %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="space-y-4">
+      <div class="card p-4">
+        <div class="grid grid-cols-2 gap-4">
+          <div><div class="kpi-label">Verkaufspreis</div><div class="kpi-value text-emerald-400">{{ '%.2f'|format((product.sale_price or product.retail_price or 0)|float) }} €</div><div class="kpi-meta">VK netto {{ '%.2f'|format((product.vk_netto or 0)|float) }} €</div></div>
+          <div><div class="kpi-label">Bestand</div><div class="kpi-value {{ 'text-emerald-400' if ((product.stock_quantity or product.stock or 0)|int)>0 else 'text-amber-400' }}">{{ (product.stock_quantity or product.stock or 0)|int }}</div><div class="kpi-meta">Verfügbar {{ (product.available_quantity or 0)|int }}</div></div>
+          <div><div class="kpi-label">EK netto</div><div class="text-lg font-semibold">{{ '%.2f'|format((product.supplier_price or product.purchase_price or 0)|float) }} €</div></div>
+          <div><div class="kpi-label">Marge</div><div class="text-lg font-semibold">{{ '%.2f'|format((product.margin_pct or 0)|float) }}%</div></div>
+        </div>
+      </div>
+
+      <div class="card p-4 space-y-2 text-sm">
+        <div><span class="text-slate-400">Marke:</span> {{ product.brand or '—' }}</div>
+        <div><span class="text-slate-400">Kategorie:</span> {{ product.category or '—' }}</div>
+        <div><span class="text-slate-400">EAN/Barcode:</span> <span class="mono">{{ product.ean or product.barcode or '—' }}</span></div>
+        <div><span class="text-slate-400">Repräsentant:</span> <span class="mono">{{ product.representative_sku or product.sku }}</span></div>
+        <div><span class="text-slate-400">Gruppengröße:</span> {{ product.group_size or (siblings|length) or 1 }}</div>
+      </div>
+
+      <div class="card p-4">
+        <div class="section-title mb-2">Beschreibung</div>
+        <div class="text-sm text-slate-300 whitespace-pre-line">{{ product.short_description or product.description or product.raw_description or 'Keine Beschreibung.' }}</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

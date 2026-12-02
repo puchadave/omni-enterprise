@@ -132,6 +132,8 @@ POSTGRES_SCHEMA: tuple[str, ...] = (
         marketplace_mappings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
         is_bundle BOOLEAN NOT NULL DEFAULT FALSE,
         has_variants BOOLEAN NOT NULL DEFAULT FALSE,
+        variant_group_key TEXT NOT NULL DEFAULT '',
+        variant_group_source TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('draft', 'active', 'paused', 'archived')),
         source_hash TEXT NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -141,6 +143,7 @@ POSTGRES_SCHEMA: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_products_ai_tags_json ON products USING GIN (ai_tags_json)",
     "CREATE INDEX IF NOT EXISTS idx_products_external_matterhorn_id ON products(external_matterhorn_id)",
     "CREATE INDEX IF NOT EXISTS idx_products_parent_sku ON products(parent_sku)",
+    "CREATE INDEX IF NOT EXISTS idx_products_variant_group_key ON products(variant_group_key)",
     "CREATE INDEX IF NOT EXISTS idx_products_ean ON products(ean)",
     """
     CREATE TABLE IF NOT EXISTS bundles (
@@ -3832,6 +3835,9 @@ async def init_db() -> None:
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS raw_source_data_json JSONB NOT NULL DEFAULT '{}'::jsonb",
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS marketplace_mappings_json JSONB NOT NULL DEFAULT '{}'::jsonb",
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS has_variants BOOLEAN NOT NULL DEFAULT FALSE",
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS variant_group_key TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS variant_group_source TEXT NOT NULL DEFAULT ''",
+                "CREATE INDEX IF NOT EXISTS idx_products_variant_group_key ON products(variant_group_key)",
                 "UPDATE products SET stock_quantity = COALESCE(NULLIF(stock_quantity,0), stock, 0) WHERE stock_quantity = 0 AND stock <> 0",
                 "UPDATE products SET supplier_price = COALESCE(NULLIF(supplier_price,0), 0), purchase_price = COALESCE(NULLIF(purchase_price,0), supplier_price, 0)",
                 "UPDATE products SET available_quantity = GREATEST(stock_quantity - reserved_quantity, 0) WHERE available_quantity = 0",
@@ -3932,6 +3938,10 @@ async def init_db() -> None:
                     await conn.execute(stmt)
                 except Exception:
                     pass
+            try:
+                await conn.execute("UPDATE products SET variant_group_key='vg:ungrouped:'||sku WHERE COALESCE(variant_group_key,'')=''")
+            except Exception:
+                pass
         logger.info("PostgreSQL schema migration complete.")
         return
 
@@ -3981,6 +3991,9 @@ async def init_db() -> None:
             "ALTER TABLE products ADD COLUMN raw_source_data_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE products ADD COLUMN marketplace_mappings_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE products ADD COLUMN has_variants INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN variant_group_key TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE products ADD COLUMN variant_group_source TEXT NOT NULL DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS idx_products_variant_group_key ON products(variant_group_key)",
             "ALTER TABLE import_runs ADD COLUMN mode TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE import_runs ADD COLUMN feed_url TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE import_runs ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0",
@@ -4017,6 +4030,7 @@ async def init_db() -> None:
             await db.execute("UPDATE products SET stock_quantity = CASE WHEN stock_quantity=0 THEN stock ELSE stock_quantity END WHERE stock<>0")
             await db.execute("UPDATE products SET purchase_price = CASE WHEN purchase_price=0 THEN supplier_price ELSE purchase_price END")
             await db.execute("UPDATE products SET available_quantity = MAX(stock_quantity - reserved_quantity, 0) WHERE available_quantity=0")
+            await db.execute("UPDATE products SET variant_group_key='vg:ungrouped:'||sku WHERE COALESCE(variant_group_key,'')=''")
         except Exception:
             pass
         await db.commit()
@@ -4411,9 +4425,18 @@ async def upsert_product(
         "marketplace_mappings_json": pick("marketplace_mappings_json", extra.get("marketplace_mappings_json", cur.get("marketplace_mappings_json", {})), cur.get("marketplace_mappings_json", {})),
         "is_bundle": _coerce_bool(extra.get("is_bundle", cur.get("is_bundle", False))),
         "has_variants": _coerce_bool(extra.get("has_variants", cur.get("has_variants", False))),
+        "variant_group_key": str(extra.get("variant_group_key", cur.get("variant_group_key", "")) or "").strip(),
+        "variant_group_source": str(extra.get("variant_group_source", cur.get("variant_group_source", "")) or "").strip(),
         "status": status if (not cur.get("is_bundle") or mode in {"full", ""}) else str(cur.get("status") or status),
         "source_hash": source_hash or str(cur.get("source_hash") or ""),
     }
+    if not payload["variant_group_key"]:
+        try:
+            from services.product_grouping import compute_variant_group
+            payload["variant_group_key"], payload["variant_group_source"] = compute_variant_group(payload)
+        except Exception:
+            payload["variant_group_key"] = f"ungrouped:{payload['sku']}"
+            payload["variant_group_source"] = "fallback"
 
     if uses_postgres():
         pool = await get_pg_pool()
@@ -4427,11 +4450,11 @@ async def upsert_product(
                     warehouse_location, bin_code, ean, barcode, requires_serial_number, is_fragile, is_hazmat,
                     weight_net_kg, weight_gross_kg, length_cm, width_cm, height_cm, hs_code, country_of_origin,
                     main_image_url, gallery_json, videos_json, documents_json, source_system, raw_source_data_json, marketplace_mappings_json,
-                    is_bundle, has_variants, status, source_hash, updated_at
+                    is_bundle, has_variants, variant_group_key, variant_group_source, status, source_hash, updated_at
                 ) VALUES (
                     $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,
                     $23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,
-                    $44,$45::jsonb,$46::jsonb,$47::jsonb,$48,$49::jsonb,$50::jsonb,$51,$52,$53,$54,NOW()
+                    $44,$45::jsonb,$46::jsonb,$47::jsonb,$48,$49::jsonb,$50::jsonb,$51,$52,$53,$54,$55,$56,NOW()
                 )
                 ON CONFLICT(sku) DO UPDATE SET
                     external_matterhorn_id=EXCLUDED.external_matterhorn_id, parent_sku=EXCLUDED.parent_sku, title=EXCLUDED.title, brand=EXCLUDED.brand,
@@ -4447,6 +4470,7 @@ async def upsert_product(
                     hs_code=EXCLUDED.hs_code, country_of_origin=EXCLUDED.country_of_origin, main_image_url=EXCLUDED.main_image_url, gallery_json=EXCLUDED.gallery_json,
                     videos_json=EXCLUDED.videos_json, documents_json=EXCLUDED.documents_json, source_system=EXCLUDED.source_system, raw_source_data_json=EXCLUDED.raw_source_data_json,
                     marketplace_mappings_json=EXCLUDED.marketplace_mappings_json, is_bundle=EXCLUDED.is_bundle, has_variants=EXCLUDED.has_variants,
+                    variant_group_key=EXCLUDED.variant_group_key, variant_group_source=EXCLUDED.variant_group_source,
                     status=CASE WHEN products.is_bundle THEN products.status ELSE EXCLUDED.status END, source_hash=EXCLUDED.source_hash, updated_at=NOW()""",
                 payload["sku"], payload["external_matterhorn_id"], payload["parent_sku"], payload["title"], payload["brand"], payload["manufacturer"], payload["category"], payload["short_description"], payload["raw_description"],
                 payload["ai_title"], payload["ai_description_html"], _json_dump(payload["ai_tags_json"], []), payload["seo_title"], payload["meta_description"], payload["slug"], payload["canonical_url"],
@@ -4455,7 +4479,7 @@ async def upsert_product(
                 payload["warehouse_location"], payload["bin_code"], payload["ean"], payload["barcode"], payload["requires_serial_number"], payload["is_fragile"], payload["is_hazmat"],
                 payload["weight_net_kg"], payload["weight_gross_kg"], payload["length_cm"], payload["width_cm"], payload["height_cm"], payload["hs_code"], payload["country_of_origin"],
                 payload["main_image_url"], _json_dump(payload["gallery_json"], []), _json_dump(payload["videos_json"], []), _json_dump(payload["documents_json"], []), payload["source_system"], _json_dump(payload["raw_source_data_json"], {}), _json_dump(payload["marketplace_mappings_json"], {}),
-                payload["is_bundle"], payload["has_variants"], payload["status"], payload["source_hash"],
+                payload["is_bundle"], payload["has_variants"], payload["variant_group_key"], payload["variant_group_source"], payload["status"], payload["source_hash"],
             )
         return existing is None or existing.get("source_hash") != payload["source_hash"]
 
@@ -4469,8 +4493,8 @@ async def upsert_product(
                 warehouse_location, bin_code, ean, barcode, requires_serial_number, is_fragile, is_hazmat,
                 weight_net_kg, weight_gross_kg, length_cm, width_cm, height_cm, hs_code, country_of_origin,
                 main_image_url, gallery_json, videos_json, documents_json, source_system, raw_source_data_json, marketplace_mappings_json,
-                is_bundle, has_variants, status, source_hash, updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                is_bundle, has_variants, variant_group_key, variant_group_source, status, source_hash, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(sku) DO UPDATE SET
                 external_matterhorn_id=excluded.external_matterhorn_id, parent_sku=excluded.parent_sku, title=excluded.title, brand=excluded.brand,
                 manufacturer=excluded.manufacturer, category=excluded.category, short_description=excluded.short_description, raw_description=excluded.raw_description,
@@ -4485,6 +4509,7 @@ async def upsert_product(
                 hs_code=excluded.hs_code, country_of_origin=excluded.country_of_origin, main_image_url=excluded.main_image_url, gallery_json=excluded.gallery_json,
                 videos_json=excluded.videos_json, documents_json=excluded.documents_json, source_system=excluded.source_system, raw_source_data_json=excluded.raw_source_data_json,
                 marketplace_mappings_json=excluded.marketplace_mappings_json, is_bundle=excluded.is_bundle, has_variants=excluded.has_variants,
+                variant_group_key=excluded.variant_group_key, variant_group_source=excluded.variant_group_source,
                 status=CASE WHEN products.is_bundle = 1 THEN products.status ELSE excluded.status END, source_hash=excluded.source_hash, updated_at=excluded.updated_at""",
             (
                 payload["sku"], payload["external_matterhorn_id"], payload["parent_sku"], payload["title"], payload["brand"], payload["manufacturer"], payload["category"], payload["short_description"], payload["raw_description"],
@@ -4494,7 +4519,7 @@ async def upsert_product(
                 payload["warehouse_location"], payload["bin_code"], payload["ean"], payload["barcode"], int(bool(payload["requires_serial_number"])), int(bool(payload["is_fragile"])), int(bool(payload["is_hazmat"])),
                 payload["weight_net_kg"], payload["weight_gross_kg"], payload["length_cm"], payload["width_cm"], payload["height_cm"], payload["hs_code"], payload["country_of_origin"],
                 payload["main_image_url"], _json_dump(payload["gallery_json"], []), _json_dump(payload["videos_json"], []), _json_dump(payload["documents_json"], []), payload["source_system"], _json_dump(payload["raw_source_data_json"], {}), _json_dump(payload["marketplace_mappings_json"], {}),
-                int(bool(payload["is_bundle"])), int(bool(payload["has_variants"])), payload["status"], payload["source_hash"], utc_now(),
+                int(bool(payload["is_bundle"])), int(bool(payload["has_variants"])), payload["variant_group_key"], payload["variant_group_source"], payload["status"], payload["source_hash"], utc_now(),
             ),
         )
         await db.commit()
@@ -4525,6 +4550,8 @@ def _decode_product_row(row: Any) -> dict[str, Any]:
     for k in ("requires_serial_number","is_fragile","is_hazmat","is_bundle","has_variants"):
         if k in d and d[k] in (0,1):
             d[k] = bool(d[k])
+    d.setdefault("variant_group_key", "")
+    d.setdefault("variant_group_source", "")
     # convenience mirrors
     if d.get("stock_quantity") in (None, 0) and d.get("stock") not in (None, 0):
         d["stock_quantity"] = d.get("stock")
@@ -4536,6 +4563,122 @@ def _decode_product_row(row: Any) -> dict[str, Any]:
     return d
 
 
+def _product_filter_clauses(*, q: str | None, status: str | None, category: str | None, brand: str | None, has_image: bool | None, in_stock: bool | None) -> tuple[list[str], list[str], list[Any], list[Any]]:
+    conds_pg=[]; conds_sq=[]; args_pg=[]; args_sq=[]
+    if status:
+        args_pg.append(status); args_sq.append(status)
+        conds_pg.append(f"status = ${len(args_pg)}"); conds_sq.append("status = ?")
+    if category:
+        args_pg.append(f"%{category}%"); args_sq.append(f"%{category}%")
+        conds_pg.append(f"category ILIKE ${len(args_pg)}")
+        conds_sq.append("LOWER(category) LIKE LOWER(?)")
+    if brand:
+        args_pg.append(f"%{brand}%"); args_sq.append(f"%{brand}%")
+        conds_pg.append(f"brand ILIKE ${len(args_pg)}")
+        conds_sq.append("LOWER(brand) LIKE LOWER(?)")
+    if has_image is True:
+        conds_pg.append("COALESCE(main_image_url,'') <> ''"); conds_sq.append("COALESCE(main_image_url,'') <> ''")
+    elif has_image is False:
+        conds_pg.append("COALESCE(main_image_url,'') = ''"); conds_sq.append("COALESCE(main_image_url,'') = ''")
+    if in_stock is True:
+        conds_pg.append("COALESCE(stock_quantity, stock, 0) > 0"); conds_sq.append("COALESCE(stock_quantity, stock, 0) > 0")
+    elif in_stock is False:
+        conds_pg.append("COALESCE(stock_quantity, stock, 0) <= 0"); conds_sq.append("COALESCE(stock_quantity, stock, 0) <= 0")
+    if q and str(q).strip():
+        term = f"%{str(q).strip()}%"
+        if uses_postgres():
+            base_idx = len(args_pg) + 1
+            args_pg.extend([term]*8)
+            conds_pg.append(
+                f"(sku ILIKE ${base_idx} OR title ILIKE ${base_idx+1} OR COALESCE(ai_title,'') ILIKE ${base_idx+2} OR COALESCE(brand,'') ILIKE ${base_idx+3} OR COALESCE(category,'') ILIKE ${base_idx+4} OR COALESCE(ean,'') ILIKE ${base_idx+5} OR COALESCE(external_matterhorn_id,'') ILIKE ${base_idx+6} OR COALESCE(raw_description,'') ILIKE ${base_idx+7}"
+                f" OR EXISTS (SELECT 1 FROM product_variants v WHERE (v.parent_sku=products.sku OR v.sku=products.sku) AND (v.sku ILIKE ${base_idx} OR COALESCE(v.ean,'') ILIKE ${base_idx+5} OR COALESCE(v.title,'') ILIKE ${base_idx+1}))"
+                f" OR EXISTS (SELECT 1 FROM product_attributes a WHERE a.product_sku=products.sku AND (a.name ILIKE ${base_idx+1} OR a.value ILIKE ${base_idx+7}))"
+                f")"
+            )
+        args_sq.extend([term]*8)
+        conds_sq.append(
+            "(LOWER(sku) LIKE LOWER(?) OR LOWER(title) LIKE LOWER(?) OR LOWER(COALESCE(ai_title,'')) LIKE LOWER(?) OR LOWER(COALESCE(brand,'')) LIKE LOWER(?) OR LOWER(COALESCE(category,'')) LIKE LOWER(?) OR LOWER(COALESCE(ean,'')) LIKE LOWER(?) OR LOWER(COALESCE(external_matterhorn_id,'')) LIKE LOWER(?) OR LOWER(COALESCE(raw_description,'')) LIKE LOWER(?)"
+            " OR EXISTS (SELECT 1 FROM product_variants v WHERE (v.parent_sku=products.sku OR v.sku=products.sku) AND (LOWER(v.sku) LIKE LOWER(?) OR LOWER(COALESCE(v.ean,'')) LIKE LOWER(?) OR LOWER(COALESCE(v.title,'')) LIKE LOWER(?)))"
+            " OR EXISTS (SELECT 1 FROM product_attributes a WHERE a.product_sku=products.sku AND (LOWER(a.name) LIKE LOWER(?) OR LOWER(a.value) LIKE LOWER(?)))"
+            ")"
+        )
+        args_sq.extend([term, term, term, term, term])
+    return conds_pg, conds_sq, args_pg, args_sq
+
+
+def _variant_group_preview_member(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "sku": str(row.get("sku") or ""),
+        "title": str(row.get("title") or row.get("ai_title") or ""),
+        "sale_price": row.get("sale_price"),
+        "retail_price": row.get("retail_price"),
+        "stock_quantity": row.get("stock_quantity", row.get("stock", 0)),
+        "available_quantity": row.get("available_quantity", 0),
+        "main_image_url": row.get("main_image_url", ""),
+        "slug": row.get("slug", ""),
+        "canonical_url": row.get("canonical_url", ""),
+        "variant_group_key": row.get("variant_group_key", ""),
+    }
+
+
+async def _attach_variant_group_summaries(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not items:
+        return items
+    keys = [str(i.get("variant_group_key") or "").strip() for i in items if str(i.get("variant_group_key") or "").strip() and not str(i.get("variant_group_key") or "").startswith("vg:ungrouped:")]
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        for it in items:
+            it.setdefault("group_size", 1)
+            it.setdefault("group_variants_preview", [_variant_group_preview_member(it)])
+            it.setdefault("representative_sku", it.get("sku"))
+        return items
+
+    members_by_key: dict[str, list[dict[str, Any]]] = {k: [] for k in keys}
+    if uses_postgres():
+        pool = await get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT sku,title,ai_title,sale_price,stock_quantity,stock,available_quantity,main_image_url,slug,canonical_url,variant_group_key,status
+                   FROM products WHERE variant_group_key = ANY($1::text[]) ORDER BY updated_at DESC, sku ASC""",
+                keys,
+            )
+        decoded = [_decode_product_row(r) for r in rows]
+    else:
+        placeholders = ",".join(["?"] * len(keys))
+        async with get_connection() as db:
+            cur = await db.execute(
+                f"""SELECT sku,title,ai_title,sale_price,stock_quantity,stock,available_quantity,main_image_url,slug,canonical_url,variant_group_key,status
+                    FROM products WHERE variant_group_key IN ({placeholders}) ORDER BY updated_at DESC, sku ASC""",
+                tuple(keys),
+            )
+            rows = await cur.fetchall(); await cur.close()
+        decoded = [_decode_product_row(r) for r in rows]
+
+    for r in decoded:
+        k = str(r.get("variant_group_key") or "")
+        if k in members_by_key:
+            members_by_key[k].append(r)
+
+    for it in items:
+        k = str(it.get("variant_group_key") or "")
+        members = members_by_key.get(k) or [it]
+        preview = [_variant_group_preview_member(m) for m in members[:8]]
+        it["group_size"] = len(members)
+        it["group_variants_preview"] = preview
+        rep = sorted(members, key=lambda m: (1 if str(m.get("main_image_url") or "").strip() else 0, int(m.get("stock_quantity") or m.get("stock") or 0)), reverse=True)[0]
+        it["representative_sku"] = str(rep.get("sku") or it.get("sku") or "")
+        if str(it.get("sku")) != it["representative_sku"]:
+            rep_full = next((m for m in members if str(m.get("sku")) == it["representative_sku"]), None)
+            if rep_full:
+                # keep group metadata on representative row
+                for fk in ("group_size","group_variants_preview","representative_sku"):
+                    rep_full[fk] = it[fk]
+                # preserve original order position by replacing in list
+                idx = items.index(it)
+                items[idx] = rep_full
+    return items
+
+
 async def list_products(
     limit: int = 100,
     offset: int = 0,
@@ -4545,158 +4688,149 @@ async def list_products(
     brand: str | None = None,
     has_image: bool | None = None,
     in_stock: bool | None = None,
+    grouped: bool = False,
     **_kwargs: Any,
 ) -> list[dict[str, Any]]:
-    """Return products with bounded pagination and optional search/filtering."""
+    """Return products with bounded pagination and optional search/filtering.
+
+    When grouped=True, deduplicates by variant_group_key (one representative per group)
+    and attaches additive group summary fields. No N+1: 1 page query + 1 batch summary query.
+    """
     if _kwargs:
-        # tolerate legacy/extra kwargs
         q = q if q is not None else _kwargs.get("q")
         status = status if status is not None else _kwargs.get("status")
         category = category if category is not None else _kwargs.get("category")
         brand = brand if brand is not None else _kwargs.get("brand")
         has_image = has_image if has_image is not None else _kwargs.get("has_image")
         in_stock = in_stock if in_stock is not None else _kwargs.get("in_stock")
+        grouped = bool(_kwargs.get("grouped", grouped))
     safe_limit, safe_offset = min(max(limit, 1), 500), max(offset, 0)
-    where: list[str] = []
-    params_pg: list[Any] = []
-    params_sq: list[Any] = []
-
-    def add(cond_pg: str, cond_sq: str, *vals: Any):
-        where.append(cond_pg)
-        # store tuple of (sq_cond, vals)
-        params_pg.extend(vals)
-        params_sq.extend(vals)
-
-    # will build separately for clarity
-    conds_pg=[]; conds_sq=[]; args_pg=[]; args_sq=[]
-    if status:
-        args_pg.append(status); args_sq.append(status)
-        conds_pg.append(f"status = ${len(args_pg)}"); conds_sq.append("status = ?")
-    if category:
-        args_pg.append(f"%{category}%"); args_sq.append(f"%{category}%")
-        conds_pg.append(f"category ILIKE ${len(args_pg)}" if uses_postgres() else f"category LIKE ${len(args_pg)}")
-        conds_sq.append("LOWER(category) LIKE LOWER(?)")
-    if brand:
-        args_pg.append(f"%{brand}%"); args_sq.append(f"%{brand}%")
-        conds_pg.append(f"brand ILIKE ${len(args_pg)}" if uses_postgres() else f"brand LIKE ${len(args_pg)}")
-        conds_sq.append("LOWER(brand) LIKE LOWER(?)")
-    if has_image is True:
-        conds_pg.append("COALESCE(main_image_url,'') <> ''"); conds_sq.append("COALESCE(main_image_url,'') <> ''")
-    elif has_image is False:
-        conds_pg.append("COALESCE(main_image_url,'') = ''"); conds_sq.append("COALESCE(main_image_url,'') = ''")
-    if in_stock is True:
-        conds_pg.append("COALESCE(stock_quantity, stock, 0) > 0"); conds_sq.append("COALESCE(stock_quantity, stock, 0) > 0")
-    elif in_stock is False:
-        conds_pg.append("COALESCE(stock_quantity, stock, 0) <= 0"); conds_sq.append("COALESCE(stock_quantity, stock, 0) <= 0")
-    if q and str(q).strip():
-        term = f"%{str(q).strip()}%"
-        # search core fields; variants/attributes via EXISTS for richer catalog search
-        if uses_postgres():
-            base_idx = len(args_pg) + 1
-            args_pg.extend([term]*8)
-            conds_pg.append(
-                f"(sku ILIKE ${base_idx} OR title ILIKE ${base_idx+1} OR COALESCE(ai_title,'') ILIKE ${base_idx+2} OR COALESCE(brand,'') ILIKE ${base_idx+3} OR COALESCE(category,'') ILIKE ${base_idx+4} OR COALESCE(ean,'') ILIKE ${base_idx+5} OR COALESCE(external_matterhorn_id,'') ILIKE ${base_idx+6} OR COALESCE(raw_description,'') ILIKE ${base_idx+7}"
-                f" OR EXISTS (SELECT 1 FROM product_variants v WHERE (v.parent_sku=products.sku OR v.sku=products.sku) AND (v.sku ILIKE ${base_idx} OR COALESCE(v.ean,'') ILIKE ${base_idx+5} OR COALESCE(v.title,'') ILIKE ${base_idx+1}))"
-                f" OR EXISTS (SELECT 1 FROM product_attributes a WHERE a.product_sku=products.sku AND (a.name ILIKE ${base_idx+1} OR a.value ILIKE ${base_idx+7}))"
-                f")"
-            )
-        args_sq.extend([term]*8)
-        conds_sq.append(
-            "(LOWER(sku) LIKE LOWER(?) OR LOWER(title) LIKE LOWER(?) OR LOWER(COALESCE(ai_title,'')) LIKE LOWER(?) OR LOWER(COALESCE(brand,'')) LIKE LOWER(?) OR LOWER(COALESCE(category,'')) LIKE LOWER(?) OR LOWER(COALESCE(ean,'')) LIKE LOWER(?) OR LOWER(COALESCE(external_matterhorn_id,'')) LIKE LOWER(?) OR LOWER(COALESCE(raw_description,'')) LIKE LOWER(?)"
-            " OR EXISTS (SELECT 1 FROM product_variants v WHERE (v.parent_sku=products.sku OR v.sku=products.sku) AND (LOWER(v.sku) LIKE LOWER(?) OR LOWER(COALESCE(v.ean,'')) LIKE LOWER(?) OR LOWER(COALESCE(v.title,'')) LIKE LOWER(?)))"
-            " OR EXISTS (SELECT 1 FROM product_attributes a WHERE a.product_sku=products.sku AND (LOWER(a.name) LIKE LOWER(?) OR LOWER(a.value) LIKE LOWER(?)))"
-            ")"
-        )
-        # extra terms for sqlite exists params (re-use same term)
-        args_sq.extend([term, term, term, term, term])
-
+    conds_pg, conds_sq, args_pg, args_sq = _product_filter_clauses(q=q, status=status, category=category, brand=brand, has_image=has_image, in_stock=in_stock)
     where_pg = (" WHERE " + " AND ".join(conds_pg)) if conds_pg else ""
     where_sq = (" WHERE " + " AND ".join(conds_sq)) if conds_sq else ""
 
     if uses_postgres():
         pool = await get_pg_pool()
-        qsql = (
-            "SELECT p.*, "
-            "(SELECT COUNT(*) FROM product_variants v WHERE v.parent_sku=p.sku) AS variant_count, "
-            "(SELECT COUNT(*) FROM product_attributes a WHERE a.product_sku=p.sku) AS attribute_count, "
-            "(SELECT COUNT(*) FROM product_media m WHERE m.product_sku=p.sku) AS media_count "
-            f"FROM products p{where_pg.replace('products.sku','p.sku').replace('products.brand','p.brand') if where_pg else ''} "
-            f"ORDER BY p.updated_at DESC, p.sku ASC LIMIT ${len(args_pg)+1} OFFSET ${len(args_pg)+2}"
-        )
+        if grouped:
+            qsql = (
+                "WITH filtered AS ("
+                "  SELECT p.*, COALESCE(NULLIF(p.variant_group_key,''), 'vg:ungrouped:'||p.sku) AS _gk, "
+                "  ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(p.variant_group_key,''), 'vg:ungrouped:'||p.sku) "
+                "    ORDER BY (CASE WHEN COALESCE(p.main_image_url,'')<>'' THEN 1 ELSE 0 END) DESC, COALESCE(p.stock_quantity,p.stock,0) DESC, p.updated_at DESC, p.sku ASC) AS _rn "
+                f"  FROM products p{where_pg.replace('products.sku','p.sku').replace('products.brand','p.brand').replace('products.external_matterhorn_id','p.external_matterhorn_id') if where_pg else ''}"
+                "), reps AS (SELECT * FROM filtered WHERE _rn=1) "
+                "SELECT r.*, (SELECT COUNT(*) FROM product_variants v WHERE v.parent_sku=r.sku) AS variant_count, "
+                "(SELECT COUNT(*) FROM product_attributes a WHERE a.product_sku=r.sku) AS attribute_count, "
+                "(SELECT COUNT(*) FROM product_media m WHERE m.product_sku=r.sku) AS media_count "
+                f"FROM reps r ORDER BY r.updated_at DESC, r.sku ASC LIMIT ${len(args_pg)+1} OFFSET ${len(args_pg)+2}"
+            )
+        else:
+            qsql = (
+                "SELECT p.*, (SELECT COUNT(*) FROM product_variants v WHERE v.parent_sku=p.sku) AS variant_count, "
+                "(SELECT COUNT(*) FROM product_attributes a WHERE a.product_sku=p.sku) AS attribute_count, "
+                "(SELECT COUNT(*) FROM product_media m WHERE m.product_sku=p.sku) AS media_count "
+                f"FROM products p{where_pg.replace('products.sku','p.sku').replace('products.brand','p.brand').replace('products.external_matterhorn_id','p.external_matterhorn_id') if where_pg else ''} "
+                f"ORDER BY p.updated_at DESC, p.sku ASC LIMIT ${len(args_pg)+1} OFFSET ${len(args_pg)+2}"
+            )
         async with pool.acquire() as conn:
             rows = await conn.fetch(qsql, *args_pg, safe_limit, safe_offset)
-        return [_decode_product_row(row) for row in rows]
-    qsql = (
-        "SELECT p.*, "
-        "(SELECT COUNT(*) FROM product_variants v WHERE v.parent_sku=p.sku) AS variant_count, "
-        "(SELECT COUNT(*) FROM product_attributes a WHERE a.product_sku=p.sku) AS attribute_count, "
-        "(SELECT COUNT(*) FROM product_media m WHERE m.product_sku=p.sku) AS media_count "
-        f"FROM products p{where_sq.replace('products.sku','p.sku')} "
-        "ORDER BY p.updated_at DESC, p.sku ASC LIMIT ? OFFSET ?"
-    )
+        items = [_decode_product_row(row) for row in rows]
+        return await _attach_variant_group_summaries(items) if grouped else items
+
+    if grouped:
+        qsql = (
+            "WITH filtered AS ("
+            "  SELECT p.*, COALESCE(NULLIF(p.variant_group_key,''), 'vg:ungrouped:'||p.sku) AS _gk, "
+            "  ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(p.variant_group_key,''), 'vg:ungrouped:'||p.sku) "
+            "    ORDER BY (CASE WHEN COALESCE(p.main_image_url,'')<>'' THEN 1 ELSE 0 END) DESC, COALESCE(p.stock_quantity,p.stock,0) DESC, p.updated_at DESC, p.sku ASC) AS _rn "
+            f"  FROM products p{where_sq.replace('products.sku','p.sku')}"
+            "), reps AS (SELECT * FROM filtered WHERE _rn=1) "
+            "SELECT r.*, (SELECT COUNT(*) FROM product_variants v WHERE v.parent_sku=r.sku) AS variant_count, "
+            "(SELECT COUNT(*) FROM product_attributes a WHERE a.product_sku=r.sku) AS attribute_count, "
+            "(SELECT COUNT(*) FROM product_media m WHERE m.product_sku=r.sku) AS media_count "
+            "FROM reps r ORDER BY r.updated_at DESC, r.sku ASC LIMIT ? OFFSET ?"
+        )
+    else:
+        qsql = (
+            "SELECT p.*, (SELECT COUNT(*) FROM product_variants v WHERE v.parent_sku=p.sku) AS variant_count, "
+            "(SELECT COUNT(*) FROM product_attributes a WHERE a.product_sku=p.sku) AS attribute_count, "
+            "(SELECT COUNT(*) FROM product_media m WHERE m.product_sku=p.sku) AS media_count "
+            f"FROM products p{where_sq.replace('products.sku','p.sku')} "
+            "ORDER BY p.updated_at DESC, p.sku ASC LIMIT ? OFFSET ?"
+        )
     async with get_connection() as db:
         cursor = await db.execute(qsql, (*args_sq, safe_limit, safe_offset))
         rows = await cursor.fetchall()
         await cursor.close()
-        return [_decode_product_row(row) for row in rows]
+    items = [_decode_product_row(row) for row in rows]
+    return await _attach_variant_group_summaries(items) if grouped else items
 
 
-async def count_products(q: str | None = None, status: str | None = None, category: str | None = None, brand: str | None = None, has_image: bool | None = None, in_stock: bool | None = None) -> int:
-    """Return total number of products matching optional filters/search."""
-    conds_pg=[]; conds_sq=[]; args_pg=[]; args_sq=[]
-    if status:
-        args_pg.append(status); args_sq.append(status)
-        conds_pg.append(f"status = ${len(args_pg)}"); conds_sq.append("status = ?")
-    if category:
-        args_pg.append(f"%{category}%"); args_sq.append(f"%{category}%")
-        conds_pg.append(f"category ILIKE ${len(args_pg)}" if uses_postgres() else f"category LIKE ${len(args_pg)}")
-        conds_sq.append("LOWER(category) LIKE LOWER(?)")
-    if brand:
-        args_pg.append(f"%{brand}%"); args_sq.append(f"%{brand}%")
-        conds_pg.append(f"brand ILIKE ${len(args_pg)}" if uses_postgres() else f"brand LIKE ${len(args_pg)}")
-        conds_sq.append("LOWER(brand) LIKE LOWER(?)")
-    if has_image is True:
-        conds_pg.append("COALESCE(main_image_url,'') <> ''"); conds_sq.append("COALESCE(main_image_url,'') <> ''")
-    elif has_image is False:
-        conds_pg.append("COALESCE(main_image_url,'') = ''"); conds_sq.append("COALESCE(main_image_url,'') = ''")
-    if in_stock is True:
-        conds_pg.append("COALESCE(stock_quantity, stock, 0) > 0"); conds_sq.append("COALESCE(stock_quantity, stock, 0) > 0")
-    elif in_stock is False:
-        conds_pg.append("COALESCE(stock_quantity, stock, 0) <= 0"); conds_sq.append("COALESCE(stock_quantity, stock, 0) <= 0")
-    if q and str(q).strip():
-        term = f"%{str(q).strip()}%"
-        if uses_postgres():
-            base_idx = len(args_pg) + 1
-            args_pg.extend([term]*8)
-            conds_pg.append(
-                f"(sku ILIKE ${base_idx} OR title ILIKE ${base_idx+1} OR COALESCE(ai_title,'') ILIKE ${base_idx+2} OR COALESCE(brand,'') ILIKE ${base_idx+3} OR COALESCE(category,'') ILIKE ${base_idx+4} OR COALESCE(ean,'') ILIKE ${base_idx+5} OR COALESCE(external_matterhorn_id,'') ILIKE ${base_idx+6} OR COALESCE(raw_description,'') ILIKE ${base_idx+7}"
-                f" OR EXISTS (SELECT 1 FROM product_variants v WHERE (v.parent_sku=products.sku OR v.sku=products.sku) AND (v.sku ILIKE ${base_idx} OR COALESCE(v.ean,'') ILIKE ${base_idx+5} OR COALESCE(v.title,'') ILIKE ${base_idx+1}))"
-                f" OR EXISTS (SELECT 1 FROM product_attributes a WHERE a.product_sku=products.sku AND (a.name ILIKE ${base_idx+1} OR a.value ILIKE ${base_idx+7}))"
-                f")"
-            )
-        args_sq.extend([term]*8)
-        conds_sq.append(
-            "(LOWER(sku) LIKE LOWER(?) OR LOWER(title) LIKE LOWER(?) OR LOWER(COALESCE(ai_title,'')) LIKE LOWER(?) OR LOWER(COALESCE(brand,'')) LIKE LOWER(?) OR LOWER(COALESCE(category,'')) LIKE LOWER(?) OR LOWER(COALESCE(ean,'')) LIKE LOWER(?) OR LOWER(COALESCE(external_matterhorn_id,'')) LIKE LOWER(?) OR LOWER(COALESCE(raw_description,'')) LIKE LOWER(?)"
-            " OR EXISTS (SELECT 1 FROM product_variants v WHERE (v.parent_sku=products.sku OR v.sku=products.sku) AND (LOWER(v.sku) LIKE LOWER(?) OR LOWER(COALESCE(v.ean,'')) LIKE LOWER(?) OR LOWER(COALESCE(v.title,'')) LIKE LOWER(?)))"
-            " OR EXISTS (SELECT 1 FROM product_attributes a WHERE a.product_sku=products.sku AND (LOWER(a.name) LIKE LOWER(?) OR LOWER(a.value) LIKE LOWER(?)))"
-            ")"
-        )
-        args_sq.extend([term, term, term, term, term])
+async def count_products(q: str | None = None, status: str | None = None, category: str | None = None, brand: str | None = None, has_image: bool | None = None, in_stock: bool | None = None, grouped: bool = False, **_kwargs: Any) -> int:
+    """Return total number of products/groups matching optional filters/search."""
+    if _kwargs:
+        grouped = bool(_kwargs.get("grouped", grouped))
+    conds_pg, conds_sq, args_pg, args_sq = _product_filter_clauses(q=q, status=status, category=category, brand=brand, has_image=has_image, in_stock=in_stock)
     where_pg = (" WHERE " + " AND ".join(conds_pg)) if conds_pg else ""
     where_sq = (" WHERE " + " AND ".join(conds_sq)) if conds_sq else ""
     if uses_postgres():
         pool = await get_pg_pool()
+        expr = "COUNT(DISTINCT COALESCE(NULLIF(variant_group_key,''), 'vg:ungrouped:'||sku))" if grouped else "COUNT(*)"
         async with pool.acquire() as conn:
-            val = await conn.fetchval(f"SELECT COUNT(*) FROM products{where_pg}", *args_pg)
+            val = await conn.fetchval(f"SELECT {expr} FROM products{where_pg}", *args_pg)
         return int(val or 0)
+    expr = "COUNT(DISTINCT COALESCE(NULLIF(variant_group_key,''), 'vg:ungrouped:'||sku))" if grouped else "COUNT(*)"
     async with get_connection() as db:
-        cur = await db.execute(f"SELECT COUNT(*) FROM products{where_sq}", tuple(args_sq))
+        cur = await db.execute(f"SELECT {expr} FROM products{where_sq}", tuple(args_sq))
         row = await cur.fetchone(); await cur.close()
         return int((row[0] if row else 0) or 0)
 
 
+def _variant_group_member_summary(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "sku": str(row.get("sku") or ""),
+        "title": str(row.get("title") or row.get("ai_title") or ""),
+        "slug": row.get("slug", ""),
+        "canonical_url": row.get("canonical_url", ""),
+        "main_image_url": row.get("main_image_url", ""),
+        "sale_price": row.get("sale_price"),
+        "retail_price": row.get("retail_price"),
+        "stock_quantity": row.get("stock_quantity", row.get("stock", 0)),
+        "available_quantity": row.get("available_quantity", 0),
+        "status": row.get("status", ""),
+        "variant_group_key": row.get("variant_group_key", ""),
+    }
+
+
+async def _attach_group_siblings(out: dict[str, Any]) -> dict[str, Any]:
+    key = str(out.get("variant_group_key") or "").strip()
+    sku = str(out.get("sku") or "")
+    if not key or key.startswith("vg:ungrouped:"):
+        out["group_siblings"] = [_variant_group_member_summary(out)]
+        out["group_size"] = 1
+        out["representative_sku"] = sku
+        return out
+    if uses_postgres():
+        pool = await get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT * FROM products WHERE variant_group_key=$1 ORDER BY updated_at DESC, sku ASC", key)
+        members = [_decode_product_row(r) for r in rows]
+    else:
+        async with get_connection() as db:
+            cur = await db.execute("SELECT * FROM products WHERE variant_group_key=? ORDER BY updated_at DESC, sku ASC", (key,))
+            rows = await cur.fetchall(); await cur.close()
+        members = [_decode_product_row(r) for r in rows]
+    if not any(str(m.get("sku")) == sku for m in members):
+        members.insert(0, out)
+    out["group_siblings"] = [_variant_group_member_summary(m) for m in members]
+    out["group_size"] = len(members)
+    rep = sorted(members, key=lambda m: (1 if str(m.get("main_image_url") or "").strip() else 0, int(m.get("stock_quantity") or m.get("stock") or 0)), reverse=True)[0]
+    out["representative_sku"] = str(rep.get("sku") or sku)
+    return out
+
+
 async def fetch_product(sku: str) -> dict[str, Any] | None:
-    """Return one product by SKU, enriched with categories/variants/attributes/media when available."""
+    """Return one product by SKU, enriched with categories/variants/attributes/media and group siblings."""
     if uses_postgres():
         pool = await get_pg_pool()
         async with pool.acquire() as conn:
@@ -4725,7 +4859,7 @@ async def fetch_product(sku: str) -> dict[str, Any] | None:
                 out["media"] = [ _decode_json_fields(dict(r), ("metadata_json",)) for r in media]
             except Exception:
                 out.setdefault("media", [])
-        return out
+        return await _attach_group_siblings(out)
     async with get_connection() as db:
         cursor = await db.execute("SELECT * FROM products WHERE sku = ?", (sku,))
         row = await cursor.fetchone(); await cursor.close()
@@ -4760,7 +4894,7 @@ async def fetch_product(sku: str) -> dict[str, Any] | None:
                 out[key]=items
             except Exception:
                 out.setdefault(key, [])
-        return out
+        return await _attach_group_siblings(out)
 
 
 async def list_bundles() -> list[dict[str, Any]]:
@@ -7968,6 +8102,34 @@ async def replace_product_media(product_sku: str, media: list[dict[str, Any]]) -
             )
         await db.commit()
     return count
+
+
+async def backfill_variant_groups(limit: int = 2000) -> dict[str, Any]:
+    """Idempotent backfill for variant_group_key on existing products."""
+    safe_limit = min(max(int(limit or 2000), 1), 10000)
+    rows = await list_products(limit=safe_limit, offset=0)
+    updated = 0
+    for row in rows:
+        key, src = ("", "")
+        try:
+            from services.product_grouping import compute_variant_group
+            key, src = compute_variant_group(row, rows)
+        except Exception:
+            key, src = f"vg:ungrouped:{str(row.get('sku') or 'unknown')}", "fallback"
+        if not key:
+            continue
+        if str(row.get("variant_group_key") or "") == key and str(row.get("variant_group_source") or "") == src:
+            continue
+        if uses_postgres():
+            pool = await get_pg_pool()
+            async with pool.acquire() as conn:
+                await conn.execute("UPDATE products SET variant_group_key=$1, variant_group_source=$2, updated_at=NOW() WHERE sku=$3", key, src, str(row.get("sku")))
+        else:
+            async with get_connection() as db:
+                await db.execute("UPDATE products SET variant_group_key=?, variant_group_source=?, updated_at=? WHERE sku=?", (key, src, utc_now(), str(row.get("sku"))))
+                await db.commit()
+        updated += 1
+    return {"status": "ok", "scanned": len(rows), "updated": updated}
 
 
 async def upsert_product_aggregate(data: dict[str, Any], *, sync_rules: dict[str, Any] | None = None) -> dict[str, Any]:
