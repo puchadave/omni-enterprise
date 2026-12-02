@@ -4023,10 +4023,43 @@ async def init_db() -> None:
     logger.info("SQLite WAL schema migration complete at %s.", DATABASE_PATH)
 
 
+def mask_secret(value: str) -> str:
+    """Return a non-reversible masked preview (e.g. sk-****1234) for UI/API responses."""
+    val = str(value or "").strip()
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "****"
+    if val.startswith("sk-"):
+        return f"sk-****{val[-4:]}"
+    if val.startswith("AIza"):
+        return f"AIza****{val[-4:]}"
+    return f"{val[:3]}****{val[-4:]}"
+
+
+def is_masked_secret(value: str) -> bool:
+    """Detect whether an incoming secret value is an unchanged masked placeholder."""
+    val = str(value or "").strip()
+    if not val:
+        return False
+    if val in {"********", "****"}:
+        return True
+    return "****" in val and len(val) <= 24
+
+
 async def set_setting(key: str, value: str, *, is_secret: bool = False) -> None:
-    """Idempotently store one setting."""
+    """Idempotently store one setting, preserving existing secrets on empty/masked updates."""
     if not key or not key.replace("_", "").isalnum():
         raise ValueError("Setting keys may only contain letters, digits, and underscores.")
+    if is_secret:
+        stripped = str(value or "").strip()
+        if not stripped or is_masked_secret(stripped):
+            existing = await get_setting(key)
+            if existing:
+                return
+            if is_masked_secret(stripped):
+                return
+        value = stripped
     if uses_postgres():
         pool = await get_pg_pool()
         async with pool.acquire() as conn:
@@ -4065,12 +4098,12 @@ async def list_settings(*, reveal_secrets: bool = False) -> dict[str, str]:
         pool = await get_pg_pool()
         async with pool.acquire() as conn:
             rows = await conn.fetch("SELECT key, value, is_secret FROM settings ORDER BY key")
-        return {str(r["key"]): str(r["value"]) if reveal_secrets or not r["is_secret"] else "********" for r in rows}
+        return {str(r["key"]): str(r["value"]) if reveal_secrets or not r["is_secret"] else mask_secret(str(r["value"])) for r in rows}
     async with get_connection() as db:
         cursor = await db.execute("SELECT key, value, is_secret FROM settings ORDER BY key")
         rows = await cursor.fetchall()
         await cursor.close()
-        return {str(r["key"]): str(r["value"]) if reveal_secrets or not r["is_secret"] else "********" for r in rows}
+        return {str(r["key"]): str(r["value"]) if reveal_secrets or not r["is_secret"] else mask_secret(str(r["value"])) for r in rows}
 
 
 def _default_ai_settings() -> dict[str, str]:
@@ -4122,6 +4155,14 @@ def _default_ai_settings() -> dict[str, str]:
         "ai_task_model_mapping": json.dumps(mapping, ensure_ascii=False),
         "omniroute_combo_config_path": "config/omniroute/omnicore-auto-combos.json",
         "omniroute_combo_config_loaded": "true",
+        "openai_enabled": os.getenv("OPENAI_ENABLED", "false").strip() or "false",
+        "openai_base_url": os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip() or "https://api.openai.com/v1",
+        "openai_model_default": os.getenv("OPENAI_MODEL_DEFAULT", "gpt-4o").strip() or "gpt-4o",
+        "openai_model_fast": os.getenv("OPENAI_MODEL_FAST", "gpt-4o-mini").strip() or "gpt-4o-mini",
+        "gemini_enabled": os.getenv("GEMINI_ENABLED", "false").strip() or "false",
+        "gemini_base_url": os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").strip() or "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini_model_default": os.getenv("GEMINI_MODEL_DEFAULT", "gemini-2.5-pro").strip() or "gemini-2.5-pro",
+        "gemini_model_fast": os.getenv("GEMINI_MODEL_FAST", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
     }
 
 
@@ -4133,6 +4174,20 @@ async def ensure_default_settings() -> int:
         existing = await get_setting(key)
         if existing is None or str(existing).strip() == "":
             await set_setting(key, str(value), is_secret=False)
+            created += 1
+    env_bootstrap: list[tuple[str, str, bool]] = [
+        ("omniroute_url", os.getenv("OMNIROUTE_BASE_URL") or os.getenv("OMNIROUTE_URL") or os.getenv("OMNI_ROUTE_URL") or "", False),
+        ("omniroute_api_key", os.getenv("OMNIROUTE_API_KEY") or os.getenv("OMNI_ROUTE_API_KEY") or "", True),
+        ("openai_api_key", os.getenv("OPENAI_API_KEY") or "", True),
+        ("gemini_api_key", os.getenv("GEMINI_API_KEY") or "", True),
+    ]
+    for key, env_val, is_sec in env_bootstrap:
+        val = str(env_val or "").strip()
+        if not val:
+            continue
+        existing = await get_setting(key)
+        if existing is None or str(existing).strip() == "":
+            await set_setting(key, val, is_secret=is_sec)
             created += 1
     return created
 

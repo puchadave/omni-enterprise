@@ -80,7 +80,10 @@
         "anthropic/claude-opus-4.6",
         "anthropic/claude-sonnet-4.6",
         "kr/claude-sonnet-4.5",
+        "openai/gpt-4o",
         "gemini/gemini-2.5-pro",
+        "openai/gpt-4o-mini",
+        "gemini/gemini-2.5-flash",
         "openrouter/openai/gpt-4o-mini",
         "zenmux/openai/gpt-4o-mini"
       ],
@@ -107,7 +110,10 @@
         "copilot-web/copilot-pro",
         "anthropic/claude-sonnet-4.6",
         "anthropic/claude-haiku-4.5",
+        "openai/gpt-4o",
         "gemini/gemini-2.5-pro",
+        "openai/gpt-4o-mini",
+        "gemini/gemini-2.5-flash",
         "kr/claude-sonnet-4.5",
         "openrouter/openai/gpt-4o-mini"
       ],
@@ -140,7 +146,9 @@
         "kr/qwen3-coder-next",
         "codestral/codestral-latest",
         "anthropic/claude-sonnet-4.6",
+        "openai/gpt-4o",
         "gemini/gemini-2.5-pro",
+        "openai/gpt-4o-mini",
         "openrouter/openai/gpt-4o-mini"
       ],
       "fallbacks": ["auto/smart", "auto", "auto/cheap"],
@@ -167,6 +175,7 @@
         "copilot-web/copilot-pro",
         "kr/claude-haiku-4.5",
         "anthropic/claude-haiku-4.5",
+        "openai/gpt-4o-mini",
         "gemini/gemini-2.5-flash",
         "openrouter/openai/gpt-4o-mini"
       ],
@@ -196,6 +205,7 @@
         "copilot-web/copilot-pro",
         "anthropic/claude-opus-4.6",
         "anthropic/claude-sonnet-4.6",
+        "openai/gpt-4o",
         "gemini/gemini-2.5-pro",
         "kr/claude-sonnet-4.5",
         "openrouter/openai/gpt-4o-mini"
@@ -228,6 +238,8 @@
         "adobe-firefly/nano-banana-pro",
         "openrouter/google/gemini-3-pro-image-preview",
         "anthropic/claude-sonnet-4.6",
+        "openai/gpt-4o",
+        "gemini/gemini-2.5-pro",
         "gemini/gemini-2.5-flash"
       ],
       "fallbacks": ["auto/smart", "auto", "auto/cheap"],
@@ -256,7 +268,9 @@
         "gemini/gemini-2.5-flash-image",
         "adobe-firefly/nano-banana-pro",
         "openrouter/google/gemini-3-pro-image-preview",
-        "anthropic/claude-sonnet-4.6"
+        "anthropic/claude-sonnet-4.6",
+        "openai/gpt-4o",
+        "gemini/gemini-2.5-pro"
       ],
       "fallbacks": ["auto/smart", "auto", "auto/cheap"],
       "config": {
@@ -283,6 +297,7 @@
         "copilot-web/copilot-pro",
         "anthropic/claude-opus-4.6",
         "anthropic/claude-sonnet-4.6",
+        "openai/gpt-4o",
         "gemini/gemini-2.5-pro",
         "kr/claude-sonnet-4.5",
         "openrouter/openai/gpt-4o-mini"
@@ -315,6 +330,7 @@
         "openrouter/openrouter/free",
         "kr/claude-haiku-4.5",
         "anthropic/claude-haiku-4.5",
+        "openai/gpt-4o-mini",
         "gemini/gemini-2.5-flash",
         "openrouter/openai/gpt-4o-mini"
       ],
@@ -339,7 +355,7 @@
       "strategy": "lkgp",
       "fallback_strategy": "priority",
       "targets": [],
-      "prefer": ["kilocode/openrouter/free", "copilot-web/copilot-pro", "anthropic/claude-opus-4.6", "gemini/gemini-2.5-pro", "kr/claude-sonnet-4.5"],
+      "prefer": ["kilocode/openrouter/free", "copilot-web/copilot-pro", "anthropic/claude-opus-4.6", "openai/gpt-4o", "gemini/gemini-2.5-pro", "kr/claude-sonnet-4.5"],
       "fallbacks": [],
       "config": { "routerStrategy": "lkgp", "on_error": "next", "on_exhausted": "next" },
       "use_cases": ["global_fallback", "smart"]
@@ -352,7 +368,7 @@
       "strategy": "auto",
       "fallback_strategy": "priority",
       "targets": [],
-      "prefer": ["kilocode/openrouter/free", "copilot-web/copilot-pro", "anthropic/claude-sonnet-4.6", "gemini/gemini-2.5-flash", "kr/claude-haiku-4.5"],
+      "prefer": ["kilocode/openrouter/free", "copilot-web/copilot-pro", "anthropic/claude-sonnet-4.6", "openai/gpt-4o", "openai/gpt-4o-mini", "gemini/gemini-2.5-flash", "kr/claude-haiku-4.5"],
       "fallbacks": [],
       "config": { "routerStrategy": "auto", "on_error": "next", "on_exhausted": "next" },
       "use_cases": ["global_fallback", "balanced"]
@@ -365,7 +381,7 @@
       "strategy": "cost-optimized",
       "fallback_strategy": "priority",
       "targets": [],
-      "prefer": ["kilocode/openrouter/free", "openrouter/openrouter/free", "kr/claude-haiku-4.5", "anthropic/claude-haiku-4.5", "gemini/gemini-2.5-flash"],
+      "prefer": ["kilocode/openrouter/free", "openrouter/openrouter/free", "kr/claude-haiku-4.5", "anthropic/claude-haiku-4.5", "openai/gpt-4o-mini", "gemini/gemini-2.5-flash"],
       "fallbacks": [],
       "config": { "routerStrategy": "cost-optimized", "on_error": "next", "on_exhausted": "next", "prefer_low_cost": true },
       "use_cases": ["global_fallback", "cheap"]

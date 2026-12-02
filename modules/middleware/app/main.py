@@ -100,6 +100,7 @@ from services.finance import calculate_contribution_margin, reconcile_payment_to
 from services.inventory_guard import InventoryGuard
 from services.matterhorn_importer import MatterhornUniversalImporter
 from services.omniroute_client import OmniRouteClient
+from services import llm_providers
 from services.pricing_engine import PricingEngine
 from services.shopware_connection_manager import ShopwareConnectionManager
 from services.shopware_mapping_engine import MappingEngine, FieldMapping, MAPPING_DIRECT, get_default_mappings
@@ -263,6 +264,20 @@ class SettingsUpdate(BaseModel):
 
     key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
     value: str = Field(max_length=4096)
+
+
+class DirectLLMProviderConfigPayload(BaseModel):
+    enabled: bool | None = None
+    api_key: str | None = Field(default=None, max_length=4096)
+    base_url: str | None = Field(default=None, max_length=512)
+    model_default: str | None = Field(default=None, max_length=256)
+    model_fast: str | None = Field(default=None, max_length=256)
+
+
+class DirectLLMProviderTestPayload(BaseModel):
+    api_key: str | None = Field(default=None, max_length=4096)
+    base_url: str | None = Field(default=None, max_length=512)
+    model: str | None = Field(default=None, max_length=256)
 
 
 class ProductCreate(BaseModel):
@@ -1359,6 +1374,58 @@ async def save_setting(payload: SettingsUpdate) -> dict[str, str]:
         await sync_omniroute_combos()
     await write_log("INFO", "setting_updated", f"Configuration updated: {payload.key}")
     return {"status": "success", "message": "Setting saved."}
+
+
+def _validate_direct_provider(provider: str) -> str:
+    try:
+        return llm_providers._validate_provider(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/settings/providers")
+async def api_settings_providers() -> dict[str, Any]:
+    """Return masked OpenAI/Gemini provider configs, status, and OmniRoute sync state."""
+    providers = await llm_providers.get_all_providers_status()
+    return {
+        "status": "ok",
+        "providers": providers,
+        "omniroute": {
+            "base_url": await get_setting("omniroute_url") or await get_setting("omni_route_base_url") or "",
+            "sync": runtime.omniroute_sync_status,
+        },
+    }
+
+
+@app.post("/api/settings/providers/{provider}")
+async def api_settings_provider_save(provider: str, payload: DirectLLMProviderConfigPayload) -> dict[str, Any]:
+    """Save a direct provider config and auto-sync upstream keys/combos to OmniRoute."""
+    p = _validate_direct_provider(provider)
+    cfg = await llm_providers.save_provider_config(p, payload.model_dump(exclude_unset=True))
+    sync = await llm_providers.sync_providers_to_omniroute()
+    runtime.omniroute_sync_status = sync.get("combos", runtime.omniroute_sync_status)
+    await write_log("INFO", "llm_provider_saved", f"Direct provider config updated+synced: {p}", {"provider": p, "enabled": cfg.get("enabled"), "sync_status": sync.get("status")})
+    return {"status": "ok", "provider": cfg, "sync": sync}
+
+
+@app.post("/api/settings/providers/{provider}/test")
+async def api_settings_provider_test(provider: str, payload: DirectLLMProviderTestPayload | None = Body(default=None)) -> dict[str, Any]:
+    """Actively test provider reachability/auth via /models (or minimal completion fallback)."""
+    p = _validate_direct_provider(provider)
+    body = payload.model_dump(exclude_unset=True) if payload else {}
+    result = await llm_providers.test_provider_connection(p, **body)
+    return result
+
+
+@app.post("/api/settings/providers/{provider}/sync")
+async def api_settings_provider_sync(provider: str) -> dict[str, Any]:
+    """Save-safe sync helper: push provider upstream keys + omnicore-auto-combos to OmniRoute."""
+    p = _validate_direct_provider(provider)
+    saved = await llm_providers.get_provider_config(p, reveal_secret=False)
+    sync = await llm_providers.sync_providers_to_omniroute()
+    runtime.omniroute_sync_status = sync.get("combos", runtime.omniroute_sync_status)
+    await write_log("INFO", "llm_provider_synced", f"Direct provider synced to OmniRoute: {p}", {"provider": p, "sync_status": sync.get("status")})
+    return {"status": "ok", "provider": saved, "sync": sync}
 
 
 def _decorate_product_view(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

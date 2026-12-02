@@ -54,6 +54,24 @@ for key in required:
     val = m.group(1).strip()
     if val in ('', '__GENERATE__', 'change_me', 'change_me_strong_db_password'):
         text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={secrets.token_hex(32)}', text, flags=re.M)
+
+provider_defaults = {
+  'OPENAI_ENABLED': 'false',
+  'OPENAI_API_KEY': '',
+  'OPENAI_BASE_URL': 'https://api.openai.com/v1',
+  'OPENAI_MODEL_DEFAULT': 'gpt-4o',
+  'OPENAI_MODEL_FAST': 'gpt-4o-mini',
+  'GEMINI_ENABLED': 'false',
+  'GEMINI_API_KEY': '',
+  'GEMINI_BASE_URL': 'https://generativelanguage.googleapis.com/v1beta/openai',
+  'GEMINI_MODEL_DEFAULT': 'gemini-2.5-pro',
+  'GEMINI_MODEL_FAST': 'gemini-2.5-flash',
+}
+for key, default_val in provider_defaults.items():
+    if not re.search(rf'^{re.escape(key)}=', text, re.M):
+        if not text.endswith('\n'):
+            text += '\n'
+        text += f'{key}={default_val}\n'
 path.write_text(text)
 PY
   chmod 600 "$ENV_FILE" || true
